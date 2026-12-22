@@ -166,6 +166,7 @@ export interface StationWebcamInfo {
   camName: string;
   operator: string;
   officialUrl: string;
+  liveImageUrl?: string;
   secondaryUrl?: string;
   secondaryLabel?: string;
   updateNote: string;
@@ -178,9 +179,9 @@ export const STATION_WEBCAMS: Record<string, StationWebcamInfo> = {
     stationId: 'mcmurdo',
     camName: 'Arrival Heights / Hut Point Cam',
     operator: 'US Antarctic Program (NSF)',
-    officialUrl: 'https://www.usap.gov/webcams/mcmurdo',
-    secondaryUrl: 'https://www.windy.com/webcams/Antarctica',
-    secondaryLabel: 'Windy Map Cam',
+    officialUrl: 'https://www.usap.gov/videoclipsandmaps/mcmurdoStationWebcams.cfm',
+    secondaryUrl: 'https://en.wikipedia.org/wiki/McMurdo_Station',
+    secondaryLabel: 'McMurdo Site Profile',
     updateNote: 'Updated intervals · Mt. Erebus & Ross Ice Shelf',
     bearingLabel: 'North across McMurdo Sound toward Mt. Erebus',
     sceneKind: 'volcano',
@@ -190,8 +191,8 @@ export const STATION_WEBCAMS: Record<string, StationWebcamInfo> = {
     camName: 'NOAA ARO Live Camera',
     operator: 'NOAA Global Monitoring Lab',
     officialUrl: 'https://gml.noaa.gov/obop/spo/livecamera.html',
-    secondaryUrl: 'https://www.usap.gov/',
-    secondaryLabel: 'USAP Portal',
+    secondaryUrl: 'https://www.usap.gov/videoclipsandmaps/southPoleStationWebcams.cfm',
+    secondaryLabel: 'USAP South Pole Cam',
     updateNote: '~15 min snapshots · Dark Mar–Sep (polar night)',
     bearingLabel: 'Looking across the South Pole plateau (2,835 m)',
     sceneKind: 'plateau',
@@ -200,9 +201,9 @@ export const STATION_WEBCAMS: Record<string, StationWebcamInfo> = {
     stationId: 'palmer',
     camName: 'Palmer & Torgersen Island Cam',
     operator: 'US Antarctic Program (NSF)',
-    officialUrl: 'https://www.usap.gov/webcams/palmer',
-    secondaryUrl: 'https://www.windy.com/webcams/Antarctica',
-    secondaryLabel: 'Windy Map Cam',
+    officialUrl: 'https://www.usap.gov/videoclipsandmaps/palmerStationWebcams.cfm',
+    secondaryUrl: 'https://en.wikipedia.org/wiki/Palmer_Station',
+    secondaryLabel: 'Palmer Site Profile',
     updateNote: 'Station & Adélie penguin colony viewpoint',
     bearingLabel: 'Across Arthur Harbor toward Torgersen Island',
     sceneKind: 'peninsula',
@@ -211,7 +212,11 @@ export const STATION_WEBCAMS: Record<string, StationWebcamInfo> = {
     stationId: 'neumayer',
     camName: 'Neumayer III Tower Panorama',
     operator: 'Alfred Wegener Institute (AWI)',
-    officialUrl: 'https://www.awi.de/en/nc/en/science/long-term-observations/atmosphere/neumayer-station/webcam.html',
+    officialUrl:
+      'https://www.awi.de/en/science/long-term-observations/atmosphere/neumayer-station/webcam.html',
+    liveImageUrl: 'https://www.awi.de/NM_WebCam/neumayerW.last.jpg',
+    secondaryUrl: 'https://www.awi.de/NM_WebCam/neumayerW.last.jpg',
+    secondaryLabel: 'Direct Live Image',
     updateNote: 'Elevated hydraulic station · B&W in polar night',
     bearingLabel: 'West across the Ekström Ice Shelf',
     sceneKind: 'ice-shelf',
@@ -220,7 +225,9 @@ export const STATION_WEBCAMS: Record<string, StationWebcamInfo> = {
     stationId: 'rothera',
     camName: 'Rothera Research Station Cam',
     operator: 'British Antarctic Survey (BAS)',
-    officialUrl: 'https://www.bas.ac.uk/data/our-data/webcams/rothera-webcam/',
+    officialUrl: 'https://www.bas.ac.uk/data/our-data/webcams/rothera/',
+    secondaryUrl: 'https://www.bas.ac.uk/polar-operations/sites-and-facilities/facility/rothera/',
+    secondaryLabel: 'BAS Rothera Facility',
     updateNote: 'Gravel runway & Adelaide Island mountains',
     bearingLabel: 'Across Ryder Bay & Antarctic Peninsula peaks',
     sceneKind: 'peninsula',
@@ -229,7 +236,9 @@ export const STATION_WEBCAMS: Record<string, StationWebcamInfo> = {
     stationId: 'halley',
     camName: 'Halley VI Brunt Ice Shelf Cam',
     operator: 'British Antarctic Survey (BAS)',
-    officialUrl: 'https://www.bas.ac.uk/data/our-data/images/webcams/halley-webcam/',
+    officialUrl: 'https://www.bas.ac.uk/data/our-data/webcams/halley/',
+    secondaryUrl: 'https://www.bas.ac.uk/polar-operations/sites-and-facilities/facility/halley/',
+    secondaryLabel: 'BAS Halley Facility',
     updateNote: 'Relocatable blue/red ski-mounted modules',
     bearingLabel: 'Across the floating Brunt Ice Shelf',
     sceneKind: 'ice-shelf',
@@ -265,7 +274,9 @@ export const STATION_WEBCAMS: Record<string, StationWebcamInfo> = {
     stationId: 'scott-base',
     camName: 'Scott Base & Ross Island Cam',
     operator: 'Antarctica New Zealand',
-    officialUrl: 'https://www.antarcticanz.govt.nz/scott-base/webcams',
+    officialUrl: 'https://www.antarcticanz.govt.nz/environment/weather/',
+    secondaryUrl: 'https://en.wikipedia.org/wiki/Scott_Base',
+    secondaryLabel: 'Scott Base Site Profile',
     updateNote: 'Classic green base buildings & Observation Hill',
     bearingLabel: 'Over Pram Point toward the Ross Ice Shelf',
     sceneKind: 'volcano',
@@ -273,8 +284,11 @@ export const STATION_WEBCAMS: Record<string, StationWebcamInfo> = {
   syowa: {
     stationId: 'syowa',
     camName: 'Syowa East Ongul Island Cam',
-    operator: 'NIPR Japan (VISHOP Portal)',
-    officialUrl: 'https://www.nipr.ac.jp/~webcam/',
+    operator: 'NIPR Japan (VISHOP / ADS)',
+    officialUrl: 'https://www.nipr.ac.jp/syowa-cam1.jpg',
+    liveImageUrl: 'https://www.nipr.ac.jp/syowa-cam1.jpg',
+    secondaryUrl: 'https://ads.nipr.ac.jp/',
+    secondaryLabel: 'NIPR ADS Observatory Portal',
     updateNote: 'Automated roof & east-facing cameras',
     bearingLabel: 'Across Lützow-Holm Bay & sea ice',
     sceneKind: 'coastal',
@@ -283,34 +297,41 @@ export const STATION_WEBCAMS: Record<string, StationWebcamInfo> = {
     stationId: 'troll',
     camName: 'Troll & Trollhaugen Observatory',
     operator: 'Norwegian Polar Institute',
-    officialUrl: 'https://www.npolar.no/',
+    officialUrl: 'https://www.npolar.no/en/services/troll-webcam/',
+    liveImageUrl: 'https://trollcam.npolar.no/TrollWebCam1HD.jpg',
+    secondaryUrl: 'https://trollcam.npolar.no/TrollWebCam1HD.jpg',
+    secondaryLabel: 'Direct HD Cam Snapshot',
     updateNote: 'Queen Maud Land nunataks & blue-ice airfield',
     bearingLabel: 'Across Jutulsessen ice-free rock valley',
     sceneKind: 'runway',
   },
   concordia: {
     stationId: 'concordia',
-    camName: 'Concordia / Dome C Weather Portal',
+    camName: 'Concordia / Dome C Observatory',
     operator: 'IPEV / PNRA (Climantartide)',
-    officialUrl: 'https://www.climantartide.it/',
-    updateNote: 'Internal observatory telemetry & intermittent shots',
+    officialUrl: 'https://institut-polaire.fr/fr/antarctique/la-station-concordia/',
+    secondaryUrl: 'https://www.climantartide.it/dataaccess/AWS_CONCORDIA/',
+    secondaryLabel: 'IAMCO Dome C AWS Telemetry',
+    updateNote: 'High-plateau observatory telemetry & seasonal updates',
     bearingLabel: 'Flat 3,233 m East Antarctic Dome C plateau',
     sceneKind: 'plateau',
   },
   dumont: {
     stationId: 'dumont',
-    camName: "Dumont d'Urville Station Portal",
+    camName: "Dumont d'Urville Station",
     operator: 'French Polar Institute (IPEV)',
-    officialUrl: 'https://institut-polaire.fr/',
+    officialUrl: 'https://institut-polaire.fr/fr/antarctique/la-station-dumont-durville/',
     updateNote: 'Petrels Island · Famous Emperor penguin rookery',
     bearingLabel: 'Across Adélie Coast sea ice & rocky islets',
     sceneKind: 'coastal',
   },
   marambio: {
     stationId: 'marambio',
-    camName: 'Marambio Base Weather Portal',
-    operator: 'SMN Argentina',
-    officialUrl: 'https://www.smn.gob.ar/',
+    camName: 'Base Marambio Portal',
+    operator: 'Fundación Marambio / SMN Argentina',
+    officialUrl: 'https://www.marambio.aq/bases/marambio.html',
+    secondaryUrl: 'https://en.wikipedia.org/wiki/Marambio_Base',
+    secondaryLabel: 'Marambio Site Profile',
     updateNote: 'Seymour Island permafrost plateau & airstrip',
     bearingLabel: 'Over Weddell Sea coast & volcanic ridges',
     sceneKind: 'peninsula',
@@ -318,13 +339,79 @@ export const STATION_WEBCAMS: Record<string, StationWebcamInfo> = {
   'union-glacier': {
     stationId: 'union-glacier',
     camName: 'Union Glacier Blue-Ice Runway',
-    operator: 'Windy / ALE Expedition Area',
-    officialUrl: 'https://www.windy.com/webcams/Antarctica',
+    operator: 'Antarctic Logistics & Expeditions (ALE)',
+    officialUrl: 'https://antarctic-logistics.com/destination/union-glacier-camp/',
+    secondaryUrl: 'https://www.webcamgalore.com/en/webcam/Antarctica/Union-Glacier/31347.html',
+    secondaryLabel: 'Union Glacier Cam Archive',
     updateNote: 'Regional weather cameras · Heritage Range peaks',
     bearingLabel: 'Blue-ice runway facing the Ellsworth Mountains',
     sceneKind: 'runway',
   },
 };
+
+const STATION_EXACT_URLS: Record<string, string> = {
+  vostok: 'https://en.wikipedia.org/wiki/Vostok_Station',
+  zhongshan: 'https://en.wikipedia.org/wiki/Zhongshan_Station_(Antarctica)',
+  qinling: 'https://en.wikipedia.org/wiki/Qinling_Station',
+  'jang-bogo': 'https://en.wikipedia.org/wiki/Jang_Bogo_Station',
+  esperanza: 'https://en.wikipedia.org/wiki/Esperanza_Base',
+  'belgrano-ii': 'https://en.wikipedia.org/wiki/Belgrano_II_Base',
+  'san-martin': 'https://en.wikipedia.org/wiki/San_Mart%C3%ADn_Base',
+  orcadas: 'https://en.wikipedia.org/wiki/Orcadas_Base',
+  'sanae-iv': 'https://www.sanap.ac.za/stations/sanae-iv/',
+  novolazarevskaya: 'https://en.wikipedia.org/wiki/Novolazarevskaya_Station',
+  maitri: 'https://en.wikipedia.org/wiki/Maitri_Station',
+  bharati: 'https://en.wikipedia.org/wiki/Bharati_(research_station)',
+  progress: 'https://en.wikipedia.org/wiki/Progress_Station',
+  mirny: 'https://en.wikipedia.org/wiki/Mirny_Station',
+  vernadsky: 'https://uac.gov.ua/en/vernadsky-station/',
+  ohiggins: 'https://en.wikipedia.org/wiki/Bernardo_O%27Higgins_Base',
+  bellingshausen: 'https://en.wikipedia.org/wiki/Bellingshausen_Station',
+  'great-wall': 'https://en.wikipedia.org/wiki/Great_Wall_Station_(Antarctica)',
+  frei: 'https://en.wikipedia.org/wiki/Base_Presidente_Eduardo_Frei_Montalva',
+  carlini: 'https://en.wikipedia.org/wiki/Carlini_Base',
+  'king-sejong': 'https://en.wikipedia.org/wiki/King_Sejong_Station',
+  arctowski: 'https://en.wikipedia.org/wiki/Henryk_Arctowski_Polish_Antarctic_Station',
+  ferraz: 'https://en.wikipedia.org/wiki/Comandante_Ferraz_Antarctic_Station',
+  artigas: 'https://en.wikipedia.org/wiki/Artigas_Base',
+  escudero: 'https://en.wikipedia.org/wiki/Professor_Julio_Escudero_Base',
+  kunlun: 'https://en.wikipedia.org/wiki/Kunlun_Station',
+  taishan: 'https://en.wikipedia.org/wiki/Taishan_Station_(Antarctica)',
+  'dome-fuji': 'https://en.wikipedia.org/wiki/Dome_Fuji_Station',
+  'mario-zucchelli': 'https://en.wikipedia.org/wiki/Mario_Zucchelli_Station',
+  'princess-elisabeth': 'https://www.antarcticstation.org/station',
+  kohnen: 'https://www.awi.de/en/expedition/stations/kohnen-station.html',
+  aboa: 'https://en.wikipedia.org/wiki/Aboa_(research_station)',
+  wasa: 'https://en.wikipedia.org/wiki/Wasa_Research_Station',
+  'juan-carlos-i': 'https://en.wikipedia.org/wiki/Juan_Carlos_I_Antarctic_Base',
+  'gabriel-de-castilla': 'https://en.wikipedia.org/wiki/Gabriel_de_Castilla_Base',
+  mendel: 'https://en.wikipedia.org/wiki/Mendel_Polar_Station',
+  ohridski: 'https://en.wikipedia.org/wiki/St._Kliment_Ohridski_Base',
+  'machu-picchu': 'https://en.wikipedia.org/wiki/Machu_Picchu_Base',
+  'law-racovita': 'https://en.wikipedia.org/wiki/Law-Racovi%C8%9B%C4%83-Negoi%C8%9B%C4%83_Station',
+  signy: 'https://www.bas.ac.uk/polar-operations/sites-and-facilities/facility/signy/',
+  'wais-divide': 'https://en.wikipedia.org/wiki/WAIS_Divide',
+  'byrd-camp': 'https://en.wikipedia.org/wiki/Byrd_Station',
+};
+
+export function getExactPlaceSiteUrl(kind: 'station' | 'lake' | 'iceberg' | 'wildlife' | 'core', id: string, name: string): {
+  label: string;
+  url: string;
+} {
+  if (kind === 'station') {
+    const cam = STATION_WEBCAMS[id];
+    if (cam) return { label: 'Station Site', url: cam.officialUrl };
+    if (STATION_EXACT_URLS[id]) {
+      return { label: 'Station Site', url: STATION_EXACT_URLS[id] };
+    }
+  }
+  const slug = encodeURIComponent(name.trim().replace(/\s+/g, '_'));
+  return {
+    label: 'Site Reference',
+    url: `https://en.wikipedia.org/wiki/${slug}`,
+  };
+}
+
 
 export interface AntarcticLawInfo {
   statute: string;

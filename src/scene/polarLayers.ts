@@ -957,17 +957,18 @@ function buildPenguinColony(
 ): { group: THREE.Group; actor: THREE.Object3D; penguins: PenguinAnimRig[] } {
   const group = new THREE.Group();
 
-  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.31, 0.032, 20), mats.icePad);
-  plinth.position.y = 0.016;
+  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.012, 20), mats.icePad);
+  plinth.position.y = 0.006;
   group.add(plinth);
 
   const actor = new THREE.Group();
+  actor.scale.setScalar(0.115);
   const layout: Array<{ x: number; z: number; yaw: number; s: number }> = [
-    { x: -0.02, z: 0.04, yaw: 0.18, s: isEmperor ? 1.4 : 1.18 },
-    { x: 0.11, z: -0.02, yaw: -0.62, s: isEmperor ? 1.12 : 0.96 },
-    { x: -0.14, z: -0.04, yaw: 0.72, s: isEmperor ? 1.18 : 1.02 },
-    { x: 0.04, z: -0.14, yaw: -0.15, s: isEmperor ? 0.94 : 0.82 },
-    { x: -0.07, z: 0.13, yaw: -0.95, s: isEmperor ? 0.84 : 0.74 },
+    { x: -0.08, z: 0.14, yaw: 0.18, s: isEmperor ? 1.35 : 1.12 },
+    { x: 0.38, z: -0.08, yaw: -0.62, s: isEmperor ? 1.12 : 0.96 },
+    { x: -0.45, z: -0.14, yaw: 0.72, s: isEmperor ? 1.18 : 1.02 },
+    { x: 0.14, z: -0.45, yaw: -0.15, s: isEmperor ? 0.94 : 0.82 },
+    { x: -0.24, z: 0.42, yaw: -0.95, s: isEmperor ? 0.84 : 0.74 },
   ];
 
   const penguins: PenguinAnimRig[] = layout.map((cfg, idx) => {

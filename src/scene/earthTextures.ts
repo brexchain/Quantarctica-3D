@@ -237,81 +237,296 @@ export function createEarthTextures(maxAnisotropy: number): {
   return { dayMap, nightMap };
 }
 
-export function createMoonTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const size = 256;
+function drawCrater(
+  ctx: CanvasRenderingContext2D,
+  bumpCtx: CanvasRenderingContext2D | null,
+  x: number,
+  y: number,
+  r: number,
+  rimBright = 0.65,
+  floorDark = 0.45,
+  hasCentralPeak = false
+): void {
+  // Outer ejecta blanket
+  const ejecta = ctx.createRadialGradient(x, y, r * 0.75, x, y, r * 1.45);
+  ejecta.addColorStop(0, `rgba(218, 224, 232, ${rimBright * 0.35})`);
+  ejecta.addColorStop(1, 'rgba(218, 224, 232, 0)');
+  ctx.fillStyle = ejecta;
+  ctx.beginPath();
+  ctx.arc(x, y, r * 1.45, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Depressed crater bowl
+  const bowl = ctx.createRadialGradient(x - r * 0.18, y - r * 0.18, r * 0.1, x, y, r);
+  bowl.addColorStop(0, `rgba(92, 98, 110, ${floorDark})`);
+  bowl.addColorStop(0.76, `rgba(74, 80, 92, ${floorDark * 1.15})`);
+  bowl.addColorStop(1, `rgba(220, 226, 235, ${rimBright})`);
+  ctx.fillStyle = bowl;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp raised rim highlight
+  ctx.strokeStyle = `rgba(235, 240, 246, ${rimBright})`;
+  ctx.lineWidth = Math.max(0.8, r * 0.11);
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.96, 0, Math.PI * 2);
+  ctx.stroke();
+
+  if (hasCentralPeak) {
+    ctx.fillStyle = 'rgba(242, 246, 250, 0.9)';
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(1.5, r * 0.16), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (bumpCtx) {
+    const bGrad = bumpCtx.createRadialGradient(x, y, r * 0.08, x, y, r * 1.15);
+    bGrad.addColorStop(0, hasCentralPeak ? 'rgba(210, 210, 210, 0.85)' : 'rgba(40, 40, 40, 0.8)');
+    bGrad.addColorStop(0.68, 'rgba(35, 35, 35, 0.78)');
+    bGrad.addColorStop(0.92, 'rgba(235, 235, 235, 0.9)');
+    bGrad.addColorStop(1, 'rgba(128, 128, 128, 0)');
+    bumpCtx.fillStyle = bGrad;
+    bumpCtx.beginPath();
+    bumpCtx.arc(x, y, r * 1.15, 0, Math.PI * 2);
+    bumpCtx.fill();
+  }
+}
+
+function drawRayedCrater(
+  ctx: CanvasRenderingContext2D,
+  bumpCtx: CanvasRenderingContext2D | null,
+  x: number,
+  y: number,
+  r: number,
+  rayCount: number,
+  rayReach: number,
+  seedInit: number
+): void {
+  let s = seedInit;
+  const rand = () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+
+  // Bright ejecta rays fanning out over hundreds of kilometers
+  ctx.save();
+  for (let i = 0; i < rayCount; i++) {
+    const ang = (i / rayCount) * Math.PI * 2 + (rand() - 0.5) * 0.24;
+    const len = r + rayReach * (0.42 + rand() * 0.58);
+    const spread = (0.015 + rand() * 0.032) * (r / 12);
+    const g = ctx.createLinearGradient(
+      x,
+      y,
+      x + Math.cos(ang) * len,
+      y + Math.sin(ang) * len
+    );
+    g.addColorStop(0, 'rgba(244, 248, 255, 0.82)');
+    g.addColorStop(0.35, 'rgba(232, 238, 248, 0.42)');
+    g.addColorStop(1, 'rgba(220, 228, 240, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(
+      x + Math.cos(ang - spread) * len,
+      y + Math.sin(ang - spread) * len
+    );
+    ctx.lineTo(
+      x + Math.cos(ang + spread) * len,
+      y + Math.sin(ang + spread) * len
+    );
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  drawCrater(ctx, bumpCtx, x, y, r, 0.95, 0.48, true);
+}
+
+function buildMoonMaps(maxAnisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const w = 1024;
+  const h = 512;
   const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#aeb6c2';
-  ctx.fillRect(0, 0, size, size);
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = w;
+  bumpCanvas.height = h;
+  const bumpCtx = bumpCanvas.getContext('2d')!;
+
+  // Base silvery lunar regolith highlands
+  ctx.fillStyle = '#bcc3cd';
+  ctx.fillRect(0, 0, w, h);
+  bumpCtx.fillStyle = '#808080';
+  bumpCtx.fillRect(0, 0, w, h);
 
   let seed = 4242;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
-  // Maria dark basins
-  for (let i = 0; i < 12; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const r = 14 + rand() * 34;
-    ctx.fillStyle = 'rgba(72, 78, 92, 0.34)';
+
+  // Subtle regolith brightness mottling
+  for (let i = 0; i < 650; i++) {
+    const x = rand() * w;
+    const y = rand() * h;
+    const r = 8 + rand() * 34;
+    ctx.fillStyle =
+      rand() > 0.5 ? 'rgba(225, 232, 240, 0.08)' : 'rgba(95, 102, 114, 0.09)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
-  }
-  // Craters
-  for (let i = 0; i < 85; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const r = 2 + rand() * 9;
-    ctx.fillStyle = 'rgba(130, 138, 150, 0.55)';
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(225, 232, 240, 0.45)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(4, maxAnisotropy);
-  return tex;
+  // Named Lunar Maria (dark basalt plains on the near & limb regions)
+  const maria: Array<[number, number, number, number, number]> = [
+    [0.44 * w, 0.31 * h, 96, 76, 0.56], // Mare Imbrium
+    [0.57 * w, 0.33 * h, 62, 54, 0.52], // Mare Serenitatis
+    [0.64 * w, 0.44 * h, 66, 50, 0.54], // Mare Tranquillitatis
+    [0.73 * w, 0.39 * h, 34, 28, 0.58], // Mare Crisium
+    [0.34 * w, 0.42 * h, 105, 88, 0.46], // Oceanus Procellarum
+    [0.47 * w, 0.59 * h, 52, 42, 0.45], // Mare Nubium
+    [0.62 * w, 0.56 * h, 42, 34, 0.48], // Mare Fecunditatis
+    [0.18 * w, 0.37 * h, 55, 42, 0.32], // Mare Orientale / limb
+  ];
+  for (const [mx, my, rx, ry, op] of maria) {
+    const g = ctx.createRadialGradient(mx, my, rx * 0.15, mx, my, Math.max(rx, ry));
+    g.addColorStop(0, `rgba(66, 72, 86, ${op})`);
+    g.addColorStop(0.68, `rgba(78, 84, 98, ${op * 0.78})`);
+    g.addColorStop(1, 'rgba(92, 98, 112, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(mx, my, rx, ry, 0.25, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Maria basins sit slightly lower in elevation
+    const bg = bumpCtx.createRadialGradient(mx, my, 10, mx, my, Math.max(rx, ry));
+    bg.addColorStop(0, 'rgba(72, 72, 72, 0.55)');
+    bg.addColorStop(1, 'rgba(128, 128, 128, 0)');
+    bumpCtx.fillStyle = bg;
+    bumpCtx.beginPath();
+    bumpCtx.ellipse(mx, my, rx, ry, 0.25, 0, Math.PI * 2);
+    bumpCtx.fill();
+  }
+
+  // Medium & small highland craters
+  for (let i = 0; i < 420; i++) {
+    const x = rand() * w;
+    const y = 24 + rand() * (h - 48);
+    const r = 1.6 + Math.pow(rand(), 2.2) * 18;
+    drawCrater(ctx, bumpCtx, x, y, r, 0.52, 0.4, r > 12);
+  }
+
+  // Iconic Tycho Crater (43.3°S, 11.2°W) with dramatic long bright ejecta rays!
+  drawRayedCrater(ctx, bumpCtx, 0.47 * w, 0.74 * h, 14, 18, 195, 7771);
+  // Copernicus Crater (9.7°N, 20.1°W)
+  drawRayedCrater(ctx, bumpCtx, 0.44 * w, 0.44 * h, 12, 14, 115, 3319);
+  // Kepler & Aristarchus bright rayed craters
+  drawRayedCrater(ctx, bumpCtx, 0.38 * w, 0.46 * h, 7, 10, 68, 5123);
+  drawRayedCrater(ctx, bumpCtx, 0.34 * w, 0.36 * h, 6, 9, 54, 8817);
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = Math.min(8, maxAnisotropy);
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = Math.min(8, maxAnisotropy);
+  return { map, bumpMap };
+}
+
+export function createMoonTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  return buildMoonMaps(maxAnisotropy).map;
+}
+
+export function createMoonTextures(maxAnisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  return buildMoonMaps(maxAnisotropy);
 }
 
 export function createSunTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const size = 256;
+  const w = 1024;
+  const h = 512;
   const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 12, size / 2, size / 2, size * 0.65);
-  grad.addColorStop(0, '#fff7d6');
-  grad.addColorStop(0.55, '#ffd05b');
+
+  // Warm glowing solar photosphere gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, '#f59e0b');
+  grad.addColorStop(0.25, '#fbbf24');
+  grad.addColorStop(0.5, '#fff3b0');
+  grad.addColorStop(0.75, '#fbbf24');
   grad.addColorStop(1, '#f59e0b');
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  ctx.fillRect(0, 0, w, h);
 
   let seed = 9001;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
-  for (let i = 0; i < 160; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const r = 3 + rand() * 14;
-    ctx.fillStyle = rand() > 0.45 ? 'rgba(255, 248, 200, 0.16)' : 'rgba(217, 119, 6, 0.2)';
+
+  // Solar convective granulation cells
+  for (let i = 0; i < 1400; i++) {
+    const x = rand() * w;
+    const y = rand() * h;
+    const r = 2.5 + rand() * 11;
+    ctx.fillStyle =
+      rand() > 0.45 ? 'rgba(255, 251, 220, 0.24)' : 'rgba(217, 119, 6, 0.22)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
 
+  // Distinct Active Sunspot Groups (dark umbra core + fibrous penumbra + bright faculae halo)
+  const sunspotGroups: Array<{ x: number; y: number; size: number }> = [
+    { x: 0.22 * w, y: 0.39 * h, size: 15 },
+    { x: 0.26 * w, y: 0.41 * h, size: 9 },
+    { x: 0.48 * w, y: 0.58 * h, size: 18 },
+    { x: 0.52 * w, y: 0.56 * h, size: 11 },
+    { x: 0.72 * w, y: 0.43 * h, size: 14 },
+    { x: 0.84 * w, y: 0.61 * h, size: 12 },
+  ];
+
+  for (const sp of sunspotGroups) {
+    // Bright faculae rim
+    const fac = ctx.createRadialGradient(sp.x, sp.y, sp.size * 0.8, sp.x, sp.y, sp.size * 2.5);
+    fac.addColorStop(0, 'rgba(255, 255, 235, 0.55)');
+    fac.addColorStop(1, 'rgba(255, 255, 235, 0)');
+    ctx.fillStyle = fac;
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, sp.size * 2.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Warm-brown penumbra
+    const pen = ctx.createRadialGradient(sp.x, sp.y, sp.size * 0.3, sp.x, sp.y, sp.size);
+    pen.addColorStop(0, 'rgba(42, 14, 4, 0.96)');
+    pen.addColorStop(0.45, 'rgba(124, 45, 18, 0.88)');
+    pen.addColorStop(0.85, 'rgba(180, 83, 9, 0.62)');
+    pen.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = pen;
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, sp.size, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp dark umbra core
+    ctx.fillStyle = '#1c0902';
+    ctx.beginPath();
+    ctx.ellipse(sp.x, sp.y, sp.size * 0.38, sp.size * 0.31, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(4, maxAnisotropy);
+  tex.anisotropy = Math.min(8, maxAnisotropy);
   return tex;
 }
 

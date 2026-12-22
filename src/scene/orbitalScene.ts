@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TrackballControls } from 'three/addons/controls/TrackballControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   MOON_ORBIT_INCLINATION_DEG,
@@ -41,6 +41,7 @@ const _sunDir = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
 const _tgtGoal = new THREE.Vector3();
 const _proj = new THREE.Vector3();
+const _upDefault = new THREE.Vector3(0, 1, 0);
 
 function latLonToSphereLocal(latDeg: number, lonDeg: number, radius: number): THREE.Vector3 {
   const lat = (latDeg * Math.PI) / 180;
@@ -72,12 +73,15 @@ export class OrbitalSceneController {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly controls: OrbitControls;
+  private readonly controls: TrackballControls;
   private readonly isSoftwareGl: boolean;
   private readonly callbacks: OrbitalSceneCallbacks;
 
   private readonly sunGroup: THREE.Group;
+  private readonly sunCore: THREE.Mesh;
   private readonly sunCorona: THREE.Sprite;
+  private readonly sunScrewGroup: THREE.Group;
+  private readonly screwBeacons: Array<{ mesh: THREE.Mesh; phase: number; radiusScale: number }> = [];
   private readonly orbitLine: THREE.Line;
   private readonly orbitMilestonesGroup: THREE.Group;
   private readonly milestoneCache: Array<{ id: string; text: string; day: number; mesh: THREE.Mesh }> = [];
@@ -100,6 +104,21 @@ export class OrbitalSceneController {
   private readonly northPolePin: THREE.Mesh;
   private readonly earthLight: THREE.DirectionalLight;
   private readonly spacetimeWellGroup: THREE.Group;
+  private readonly wellGridGeo: THREE.BufferGeometry;
+  private readonly upperWellGridGeo: THREE.BufferGeometry;
+  private readonly wellGridBaseX: Float32Array;
+  private readonly wellGridBaseZ: Float32Array;
+  private readonly lattice3dGeo: THREE.BufferGeometry;
+  private readonly lattice3dNodes: Float32Array;
+  private readonly lattice3dSegments: Array<[number, number]>;
+  private readonly earthWellGroup: THREE.Group;
+  private readonly moonWellGroup: THREE.Group;
+  private readonly lensingPhotons: Array<{
+    mesh: THREE.Mesh;
+    curve: THREE.CatmullRomCurve3;
+    phase: number;
+    speed: number;
+  }> = [];
   private readonly helixGroup: THREE.Group;
   private readonly helixSunTrail: THREE.Line;
   private readonly helixEarthTrail: THREE.Line;
@@ -174,11 +193,13 @@ export class OrbitalSceneController {
     this.camera = new THREE.PerspectiveCamera(42, aspect, 0.1, 220);
     this.camera.position.set(16.5, 11.2, 20.5);
 
-    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.06;
+    this.controls = new TrackballControls(this.camera, this.renderer.domElement);
+    this.controls.rotateSpeed = 2.6;
+    this.controls.zoomSpeed = 1.25;
+    this.controls.panSpeed = 0.85;
+    this.controls.dynamicDampingFactor = this.isSoftwareGl ? 0.35 : 0.12;
     this.controls.minDistance = 3.6;
-    this.controls.maxDistance = 60;
+    this.controls.maxDistance = 64;
     this.controls.addEventListener('start', () => {
       this.camGoalActive = false;
       this.callbacks.onCameraCancelled?.();
@@ -212,45 +233,90 @@ export class OrbitalSceneController {
     eclipticRing.rotation.x = -Math.PI / 2;
     this.scene.add(eclipticRing);
 
-    // Curved 3D Spacetime Gravity Well (Einstein potential funnel bent by the massive Sun!)
+    // Dynamic 3D Spacetime Fabric Nets BELOW & ABOVE + Volumetric Lattice (Sun-dominated mass well vs Earth dimple)
     this.spacetimeWellGroup = new THREE.Group();
-    const wellGeo = new THREE.PlaneGeometry(42, 42, 44, 44);
+    const wellGeo = new THREE.PlaneGeometry(48, 48, 60, 60);
     wellGeo.rotateX(-Math.PI / 2);
     const wPos = wellGeo.attributes.position as THREE.BufferAttribute;
-    const wCols = new Float32Array(wPos.count * 3);
-    const colA = new THREE.Color(0x0ea5e9);
-    const colB = new THREE.Color(0xf59e0b);
-    const tmpC = new THREE.Color();
+    this.wellGridBaseX = new Float32Array(wPos.count);
+    this.wellGridBaseZ = new Float32Array(wPos.count);
     for (let i = 0; i < wPos.count; i++) {
-      const wx = wPos.getX(i);
-      const wz = wPos.getZ(i);
-      const r = Math.hypot(wx, wz);
-      // Gravitational potential funnel: deep curved depression right under the Sun
-      const depth = -9.6 / Math.sqrt(r * r * 0.22 + 1.35);
-      wPos.setY(i, depth + 0.72);
-      const heat = Math.max(0, Math.min(1, Math.exp(-r * r * 0.025)));
-      tmpC.copy(colA).lerp(colB, heat);
-      wCols[i * 3] = tmpC.r;
-      wCols[i * 3 + 1] = tmpC.g;
-      wCols[i * 3 + 2] = tmpC.b;
+      this.wellGridBaseX[i] = wPos.getX(i);
+      this.wellGridBaseZ[i] = wPos.getZ(i);
     }
-    wellGeo.setAttribute('color', new THREE.BufferAttribute(wCols, 3));
-    wellGeo.computeVertexNormals();
+    wellGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(wPos.count * 3), 3));
+    this.wellGridGeo = wellGeo;
     const wellWire = new THREE.Mesh(
       wellGeo,
       new THREE.MeshBasicMaterial({
         vertexColors: true,
         wireframe: true,
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.38,
         depthWrite: false,
       })
     );
     this.spacetimeWellGroup.add(wellWire);
 
-    // Glowing gravity well contour rings descending into the solar mass funnel
-    for (const r of [2.8, 5.2, 8.2, 11.2, 15.0]) {
-      const depth = -9.6 / Math.sqrt(r * r * 0.22 + 1.35) + 0.73;
+    // Upper Spacetime Fabric Net curving downward over the Sun & Earth so both objects sit inside 3D spacetime!
+    const upperWellGeo = new THREE.PlaneGeometry(48, 48, 48, 48);
+    upperWellGeo.rotateX(-Math.PI / 2);
+    const uwPos = upperWellGeo.attributes.position as THREE.BufferAttribute;
+    upperWellGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(uwPos.count * 3), 3));
+    this.upperWellGridGeo = upperWellGeo;
+    const upperWellWire = new THREE.Mesh(
+      upperWellGeo,
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      })
+    );
+    this.spacetimeWellGroup.add(upperWellWire);
+
+    // 3D Volumetric Coordinate Net above/below/around the ecliptic (pinches inward toward Sun & Earth)
+    const latVals = [-18, -12, -6, 0, 6, 12, 18];
+    const latYVals = [-4.6, 0.0, 4.6];
+    const nPerRow = latVals.length;
+    const nodes: number[] = [];
+    const nodeIdx = (yi: number, zi: number, xi: number) =>
+      yi * nPerRow * nPerRow + zi * nPerRow + xi;
+    for (const ly of latYVals) {
+      for (const lz of latVals) {
+        for (const lx of latVals) {
+          nodes.push(lx, ly, lz);
+        }
+      }
+    }
+    this.lattice3dNodes = new Float32Array(nodes);
+    this.lattice3dSegments = [];
+    for (let yi = 0; yi < latYVals.length; yi++) {
+      for (let zi = 0; zi < nPerRow; zi++) {
+        for (let xi = 0; xi < nPerRow; xi++) {
+          const cur = nodeIdx(yi, zi, xi);
+          if (xi + 1 < nPerRow) this.lattice3dSegments.push([cur, nodeIdx(yi, zi, xi + 1)]);
+          if (zi + 1 < nPerRow) this.lattice3dSegments.push([cur, nodeIdx(yi, zi + 1, xi)]);
+          if (yi + 1 < latYVals.length) this.lattice3dSegments.push([cur, nodeIdx(yi + 1, zi, xi)]);
+        }
+      }
+    }
+    this.lattice3dGeo = new THREE.BufferGeometry();
+    this.lattice3dGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array(this.lattice3dSegments.length * 6), 3)
+    );
+    this.spacetimeWellGroup.add(
+      new THREE.LineSegments(
+        this.lattice3dGeo,
+        new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.2, depthWrite: false })
+      )
+    );
+
+    // Massive Solar Funnel Contours descending deep below the Sun
+    for (const r of [2.6, 4.8, 7.8, 11.2, 15.2]) {
+      const depth = 0.75 - 11.8 / Math.sqrt(r * r * 0.14 + 0.95);
       const pts: THREE.Vector3[] = [];
       for (let j = 0; j <= 96; j++) {
         const a = (j / 96) * Math.PI * 2;
@@ -262,11 +328,153 @@ export class OrbitalSceneController {
           new THREE.LineBasicMaterial({
             color: r < 6 ? 0xfbbf24 : 0x38bdf8,
             transparent: true,
-            opacity: r < 6 ? 0.48 : 0.24,
+            opacity: r < 6 ? 0.55 : 0.24,
           })
         )
       );
     }
+
+    // Sun's Spinning Downward Corkscrew Vortex ("screwdriving downward through spacetime")
+    this.sunScrewGroup = new THREE.Group();
+    const helixArmCount = 4;
+    for (let arm = 0; arm < helixArmCount; arm++) {
+      const baseAngle = (arm / helixArmCount) * Math.PI * 2;
+      const pts: THREE.Vector3[] = [];
+      for (let s = 0; s <= 72; s++) {
+        const frac = s / 72; // 0 = top (+3.2) -> 1 = deep bottom (-13.0)
+        const y = 3.2 - frac * 16.2;
+        const rad = 2.45 * Math.pow(1 - frac * 0.68, 0.85);
+        const a = baseAngle + frac * Math.PI * 5.2;
+        pts.push(new THREE.Vector3(Math.cos(a) * rad, y, Math.sin(a) * rad));
+      }
+      this.sunScrewGroup.add(
+        new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(pts),
+          new THREE.LineBasicMaterial({
+            color: arm % 2 === 0 ? 0xfbbf24 : 0xfb923c,
+            transparent: true,
+            opacity: 0.62,
+          })
+        )
+      );
+    }
+    // Downward motion arrow/chevron beacons sliding down the Sun's screwdriving axis
+    const chevronGeo = new THREE.ConeGeometry(0.24, 0.52, 8);
+    chevronGeo.rotateX(Math.PI); // Point downward (-Y)
+    for (let k = 0; k < 5; k++) {
+      const beacon = new THREE.Mesh(
+        chevronGeo,
+        new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.85 })
+      );
+      this.sunScrewGroup.add(beacon);
+      this.screwBeacons.push({ mesh: beacon, phase: k / 5, radiusScale: 1 });
+    }
+    this.spacetimeWellGroup.add(this.sunScrewGroup);
+
+    // Subtle localized Earth & Moon gravity pockets riding along the Sun's sloped spacetime funnel
+    this.earthWellGroup = new THREE.Group();
+    for (const [rad, dy, col, op] of [
+      [1.35, -3.15, 0x38bdf8, 0.65],
+      [2.25, -2.55, 0x0ea5e9, 0.36],
+    ] as Array<[number, number, number, number]>) {
+      const pts: THREE.Vector3[] = [];
+      for (let j = 0; j <= 56; j++) {
+        const a = (j / 56) * Math.PI * 2;
+        pts.push(new THREE.Vector3(Math.cos(a) * rad, dy, Math.sin(a) * rad));
+      }
+      this.earthWellGroup.add(
+        new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(pts),
+          new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: op })
+        )
+      );
+    }
+    this.spacetimeWellGroup.add(this.earthWellGroup);
+
+    this.moonWellGroup = new THREE.Group();
+    const moonRingWellPts: THREE.Vector3[] = [];
+    for (let j = 0; j <= 36; j++) {
+      const a = (j / 36) * Math.PI * 2;
+      moonRingWellPts.push(new THREE.Vector3(Math.cos(a) * 0.68, -2.2, Math.sin(a) * 0.68));
+    }
+    this.moonWellGroup.add(
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(moonRingWellPts),
+        new THREE.LineBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.45 })
+      )
+    );
+    this.spacetimeWellGroup.add(this.moonWellGroup);
+
+    // Gravitational Light-Bending / Lensing Geodesic Rays curving past Sun's gravity well
+    const photonGeo = new THREE.SphereGeometry(0.11, 10, 8);
+    const impactRays: Array<{ b: number; yOff: number; rotY: number; color: number; speed: number }> = [
+      { b: 2.9, yOff: 0.35, rotY: 0.0, color: 0x67e8f9, speed: 0.32 },
+      { b: -2.9, yOff: 0.35, rotY: 0.0, color: 0x67e8f9, speed: 0.32 },
+      { b: 4.1, yOff: 0.85, rotY: 0.0, color: 0x38bdf8, speed: 0.28 },
+      { b: -4.1, yOff: -0.65, rotY: 0.0, color: 0x38bdf8, speed: 0.28 },
+      { b: 2.95, yOff: 2.45, rotY: 0.45, color: 0xa5f3fc, speed: 0.31 },
+      { b: -3.25, yOff: 1.9, rotY: 0.45, color: 0xfde68a, speed: 0.29 },
+      { b: 3.1, yOff: 0.45, rotY: Math.PI * 0.5, color: 0x7dd3fc, speed: 0.3 },
+      { b: -3.1, yOff: -0.45, rotY: Math.PI * 0.5, color: 0x7dd3fc, speed: 0.3 },
+      { b: 5.4, yOff: 0.2, rotY: Math.PI * 0.25, color: 0xbae6fd, speed: 0.26 },
+      { b: -5.4, yOff: 0.2, rotY: Math.PI * 0.25, color: 0xbae6fd, speed: 0.26 },
+    ];
+    impactRays.forEach((ray, idx) => {
+      const pts: THREE.Vector3[] = [];
+      const bAbs = Math.abs(ray.b);
+      const signB = ray.b >= 0 ? 1 : -1;
+      // Stronger deflection for tighter grazing impact parameter b
+      const totalDeflect = 1.65 / Math.pow(bAbs * 0.44, 1.25);
+      const cosR = Math.cos(ray.rotY);
+      const sinR = Math.sin(ray.rotY);
+      for (let s = 0; s <= 44; s++) {
+        const u = (s / 44) * 44 - 22; // -22 .. +22 along incident path
+        // Smooth inward bend toward Sun as photon passes u > 0
+        const bendFrac = 0.5 + 0.5 * Math.tanh(u * 0.28);
+        const dip = Math.exp(-(u * u) / (bAbs * bAbs * 2.4 + 4));
+        const xLocal = u;
+        const zLocal = ray.b - signB * totalDeflect * bendFrac * (Math.max(0, u + 4) * 0.19) - signB * dip * 0.72;
+        const yLocal = ray.yOff * (1 - 0.32 * dip) - dip * 0.55;
+        pts.push(
+          new THREE.Vector3(
+            xLocal * cosR - zLocal * sinR,
+            yLocal,
+            xLocal * sinR + zLocal * cosR
+          )
+        );
+      }
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const tubeGeo = new THREE.BufferGeometry().setFromPoints(curve.getPoints(72));
+      this.spacetimeWellGroup.add(
+        new THREE.Line(
+          tubeGeo,
+          new THREE.LineBasicMaterial({ color: ray.color, transparent: true, opacity: 0.74 })
+        )
+      );
+      const photon = new THREE.Mesh(
+        photonGeo,
+        new THREE.MeshBasicMaterial({ color: ray.color })
+      );
+      this.spacetimeWellGroup.add(photon);
+      this.lensingPhotons.push({
+        mesh: photon,
+        curve,
+        phase: (idx * 0.17) % 1,
+        speed: ray.speed,
+      });
+    });
+
+    // Subtle dashed undeflected line-of-sight reference vs lensed beam
+    const straightRef = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-22, 0.35, 2.9),
+        new THREE.Vector3(22, 0.35, 2.9),
+      ]),
+      new THREE.LineDashedMaterial({ color: 0xf472b6, dashSize: 0.65, gapSize: 0.45, transparent: true, opacity: 0.45 })
+    );
+    straightRef.computeLineDistances();
+    this.spacetimeWellGroup.add(straightRef);
+
     this.scene.add(this.spacetimeWellGroup);
 
     // Galactic Helical Solar-Chase Trail (shows Sun moving ~230 km/s through the Milky Way while Earth spirals behind it)
@@ -295,11 +503,11 @@ export class OrbitalSceneController {
     const coronaTex = createCoronaGlowTexture();
     this.texDisposables.push(sunTex, coronaTex);
 
-    const sunCore = new THREE.Mesh(
+    this.sunCore = new THREE.Mesh(
       new THREE.SphereGeometry(2.15, 48, 32),
       new THREE.MeshBasicMaterial({ map: sunTex })
     );
-    this.sunGroup.add(sunCore);
+    this.sunGroup.add(this.sunCore);
 
     this.sunCorona = new THREE.Sprite(
       new THREE.SpriteMaterial({
@@ -696,11 +904,22 @@ export class OrbitalSceneController {
     }
   }
 
+  public flipUpsideDown(): void {
+    this.camGoalActive = false;
+    const offset = _v3.copy(this.camera.position).sub(this.controls.target);
+    offset.y = -offset.y;
+    this.camera.position.copy(this.controls.target).add(offset);
+    this.camera.up.negate();
+  }
+
   private computePresetGoal(preset: OrbitalCameraPreset, outCam: THREE.Vector3, outTgt: THREE.Vector3): void {
     const ep = this.earthOrbitNode.position;
     if (preset === 'overview') {
       outCam.set(8.5, 16.5, 22.8);
       outTgt.set(0, 0, 0);
+    } else if (preset === 'spacetime-well') {
+      outCam.set(-13.8, 7.6, 18.4);
+      outTgt.set(0, -1.7, 0);
     } else if (preset === 'earth-closeup') {
       outTgt.copy(ep);
       outCam.set(ep.x + 2.4, ep.y + 1.4, ep.z + 6.4);
@@ -720,15 +939,11 @@ export class OrbitalSceneController {
   private updateTransforms(): void {
     const st = computeOrbitalState(this.simDay, this.simHour, this.config.axialTiltDeg);
     const [ex, ez] = getOrbitPoint(st.orbitAngleRad, this.config.exaggerateOrbit);
-    // Slightly drop Earth smoothly to hug the curved spacetime gravity well rim when visible
-    const er = Math.hypot(ex, ez);
-    const wellY = this.config.showSpacetimeWell
-      ? -9.6 / Math.sqrt(er * er * 0.22 + 1.35) + 0.72 + 1.05
-      : 0;
-    this.earthOrbitNode.position.set(ex, wellY, ez);
+    // Keep Earth aligned cleanly on the orbital ecliptic plane (y = 0) so rays, Moon, and 3D spacetime wells stay legible
+    this.earthOrbitNode.position.set(ex, 0, ez);
 
     // Sun direction vector from Earth center
-    _sunDir.set(-ex, -wellY, -ez).normalize();
+    _sunDir.set(-ex, 0, -ez).normalize();
     this.earthMat.uniforms.uSunDirWorld.value.copy(_sunDir);
     this.atmosphereMat.uniforms.uSunDirWorld.value.copy(_sunDir);
     this.moonMat.uniforms.uSunDirWorld.value.copy(_sunDir);
@@ -752,7 +967,7 @@ export class OrbitalSceneController {
         this.helixSunPoints[i * 3 + 2] = 0;
 
         this.helixEarthPoints[i * 3] = px;
-        this.helixEarthPoints[i * 3 + 1] = wellY + dropY;
+        this.helixEarthPoints[i * 3 + 1] = dropY;
         this.helixEarthPoints[i * 3 + 2] = pz;
       }
       sunPosAttr.needsUpdate = true;
@@ -782,6 +997,111 @@ export class OrbitalSceneController {
     // At New Moon (phase = 0), Moon sits between Earth and Sun along _sunDir
     const moonAz = Math.atan2(_sunDir.z, _sunDir.x) + st.moonPhaseRad;
     this.moonMesh.position.set(Math.cos(moonAz) * MOON_ORBIT_R, 0, Math.sin(moonAz) * MOON_ORBIT_R);
+
+    // Deform live 3D Spacetime Nets (BELOW + ABOVE + 3D Lattice) simultaneously:
+    // Giant Sun gravitational funnel dominates outer space so Earth rides along the Sun's bent slope with a modest local pocket!
+    if (this.config.showSpacetimeWell) {
+      this.earthOrbitNode.updateMatrixWorld(true);
+      this.moonMesh.getWorldPosition(_v3);
+      const mx = _v3.x;
+      const mz = _v3.z;
+
+      this.earthWellGroup.position.set(ex, 0, ez);
+      this.moonWellGroup.position.set(mx, 0, mz);
+
+      const wPos = this.wellGridGeo.attributes.position as THREE.BufferAttribute;
+      const wCol = this.wellGridGeo.attributes.color as THREE.BufferAttribute;
+      for (let i = 0; i < wPos.count; i++) {
+        const bx = this.wellGridBaseX[i];
+        const bz = this.wellGridBaseZ[i];
+        const rSun = Math.hypot(bx, bz);
+        // Subtle spiral frame-dragging shear right near the spinning Sun
+        const swirl = 0.58 * Math.exp(-rSun * 0.22);
+        const cosSw = Math.cos(swirl);
+        const sinSw = Math.sin(swirl);
+        const wx = bx * cosSw - bz * sinSw;
+        const wz = bx * sinSw + bz * cosSw;
+
+        const rEarth = Math.hypot(wx - ex, wz - ez);
+        const rMoon = Math.hypot(wx - mx, wz - mz);
+
+        const dSun = -11.8 / Math.sqrt(rSun * rSun * 0.14 + 0.95);
+        const dEarth = -1.25 / Math.sqrt(rEarth * rEarth * 1.65 + 0.35);
+        const dMoon = -0.32 / Math.sqrt(rMoon * rMoon * 3.4 + 0.18);
+        wPos.setXYZ(i, wx, 0.75 + dSun + dEarth + dMoon, wz);
+
+        const sunHeat = Math.exp(-rSun * rSun * 0.025);
+        const earthHeat = Math.exp(-rEarth * rEarth * 0.28);
+        const moonHeat = Math.exp(-rMoon * rMoon * 0.85);
+        const rC = Math.min(1, 0.07 + sunHeat * 0.92 + moonHeat * 0.35);
+        const gC = Math.min(1, 0.54 + sunHeat * 0.24 + earthHeat * 0.32 + moonHeat * 0.28);
+        const bC = Math.min(1, 0.92 - sunHeat * 0.78 + earthHeat * 0.12);
+        wCol.setXYZ(i, rC, gC, bC);
+      }
+      wPos.needsUpdate = true;
+      wCol.needsUpdate = true;
+
+      // Upper Spacetime Fabric Net (curves downward toward the Sun & slightly over Earth!)
+      const uwPos = this.upperWellGridGeo.attributes.position as THREE.BufferAttribute;
+      const uwCol = this.upperWellGridGeo.attributes.color as THREE.BufferAttribute;
+      for (let i = 0; i < uwPos.count; i++) {
+        const ux = uwPos.getX(i);
+        const uz = uwPos.getZ(i);
+        const rSun = Math.hypot(ux, uz);
+        const rEarth = Math.hypot(ux - ex, uz - ez);
+        const rMoon = Math.hypot(ux - mx, uz - mz);
+
+        const dSunUp = -3.45 / Math.sqrt(rSun * rSun * 0.16 + 1.15);
+        const dEarthUp = -0.45 / Math.sqrt(rEarth * rEarth * 1.45 + 0.45);
+        const dMoonUp = -0.11 / Math.sqrt(rMoon * rMoon * 3.0 + 0.22);
+        uwPos.setY(i, 4.75 + dSunUp + dEarthUp + dMoonUp);
+
+        const sunHeat = Math.exp(-rSun * rSun * 0.032);
+        const earthHeat = Math.exp(-rEarth * rEarth * 0.3);
+        uwCol.setXYZ(
+          i,
+          Math.min(1, 0.12 + sunHeat * 0.84),
+          Math.min(1, 0.62 + sunHeat * 0.2 + earthHeat * 0.28),
+          Math.min(1, 0.95 - sunHeat * 0.7)
+        );
+      }
+      uwPos.needsUpdate = true;
+      uwCol.needsUpdate = true;
+
+      // Update 3D volumetric lattice filaments pinching inward toward massive Sun + modest Earth
+      const lPos = this.lattice3dGeo.attributes.position as THREE.BufferAttribute;
+      const displaceNode = (bx: number, by: number, bz: number, out: THREE.Vector3) => {
+        const dS2 = bx * bx + by * by + bz * bz + 5.2;
+        const dE2 = (bx - ex) * (bx - ex) + by * by + (bz - ez) * (bz - ez) + 3.0;
+        const pS = 6.2 / dS2;
+        const pE = 0.72 / dE2;
+        out.set(
+          bx - bx * pS - (bx - ex) * pE,
+          by - by * pS - by * pE,
+          bz - bz * pS - (bz - ez) * pE
+        );
+      };
+      const aNode = new THREE.Vector3();
+      const bNode = new THREE.Vector3();
+      for (let s = 0; s < this.lattice3dSegments.length; s++) {
+        const [i0, i1] = this.lattice3dSegments[s];
+        displaceNode(
+          this.lattice3dNodes[i0 * 3],
+          this.lattice3dNodes[i0 * 3 + 1],
+          this.lattice3dNodes[i0 * 3 + 2],
+          aNode
+        );
+        displaceNode(
+          this.lattice3dNodes[i1 * 3],
+          this.lattice3dNodes[i1 * 3 + 1],
+          this.lattice3dNodes[i1 * 3 + 2],
+          bNode
+        );
+        lPos.setXYZ(s * 2, aNode.x, aNode.y, aNode.z);
+        lPos.setXYZ(s * 2 + 1, bNode.x, bNode.y, bNode.z);
+      }
+      lPos.needsUpdate = true;
+    }
   }
 
   private projectLabels(): void {
@@ -853,6 +1173,7 @@ export class OrbitalSceneController {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.controls.handleResize();
   };
 
   private afterDraw(cb: () => void): void {
@@ -905,6 +1226,7 @@ export class OrbitalSceneController {
       const alpha = 1 - Math.exp(-5.0 * dt);
       this.camera.position.lerp(_camGoal, alpha);
       this.controls.target.lerp(_tgtGoal, alpha);
+      this.camera.up.lerp(_upDefault, alpha).normalize();
       if (this.camera.position.distanceTo(_camGoal) < 0.06) {
         this.camGoalActive = false;
       }
@@ -914,9 +1236,31 @@ export class OrbitalSceneController {
       this.controls.target.lerp(_tgtGoal, 1 - Math.exp(-6.0 * dt));
     }
 
+    // Spin the Sun continuously so active sunspots rotate + corkscrew downward through spacetime!
+    const spinRate = this.config.isPlaying ? 0.55 : 0.16;
+    this.sunCore.rotation.y += dt * spinRate;
+    this.sunScrewGroup.rotation.y += dt * spinRate * 1.25;
     this.sunCorona.material.rotation += dt * 0.04;
     if (this.config.showHelixMotion && this.config.isPlaying) {
       this.helixPhase += dt;
+    }
+    if (this.config.showSpacetimeWell) {
+      const tSec = now * 0.001;
+      for (let i = 0; i < this.lensingPhotons.length; i++) {
+        const lp = this.lensingPhotons[i];
+        const u = ((tSec * lp.speed + lp.phase) % 1 + 1) % 1;
+        lp.curve.getPoint(u, _v3);
+        lp.mesh.position.copy(_v3);
+      }
+      // Slide downward corkscrew beacons down the solar well (-Y)
+      for (let k = 0; k < this.screwBeacons.length; k++) {
+        const sb = this.screwBeacons[k];
+        const f = ((tSec * 0.34 + sb.phase) % 1 + 1) % 1;
+        const y = -2.0 - f * 11.0;
+        const rad = 1.9 * (1 - f * 0.68);
+        const ang = f * Math.PI * 3.8;
+        sb.mesh.position.set(Math.cos(ang) * rad, y, Math.sin(ang) * rad);
+      }
     }
 
     this.controls.update();

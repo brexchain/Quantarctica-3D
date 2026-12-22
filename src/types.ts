@@ -7,7 +7,135 @@ export type BaseMapMode =
 
 export type LightingPreset = 'polar-day' | 'golden-rim' | 'polar-night' | 'live-sun';
 
-export type AppViewMode = 'atlas' | 'globe' | 'orbital' | 'sunrise' | 'glass-globe';
+export type AppViewMode =
+  | 'atlas'
+  | 'globe'
+  | 'orbital'
+  | 'sunrise'
+  | 'glass-globe'
+  | 'station-walk';
+
+export type WalkStationId = string;
+
+export type WalkEyePreset = 'walk-2m' | 'catwalk-6m' | 'aerial-45m';
+
+export interface WalkStructureSpec {
+  id: string;
+  name: string;
+  category: string;
+  xM: number;
+  zM: number;
+  widthM: number;
+  lengthM: number;
+  heightM: number;
+  stiltsM: number;
+  yawDeg: number;
+  kind:
+    | 'hall'
+    | 'elevated-deck'
+    | 'admin-tower'
+    | 'annex'
+    | 'radome'
+    | 'met-mast'
+    | 'garage-ramp'
+    | 'snowcat'
+    | 'wind-turbine'
+    | 'pansy-array'
+    | 'helipad';
+  wallColor: string;
+  accentColor: string;
+  roofColor: string;
+  summary: string;
+}
+
+export interface WalkHorizonRidge {
+  id: string;
+  name: string;
+  azimuthDeg: number;
+  distM: number;
+  peakRelM: number;
+  widthM: number;
+  summary: string;
+}
+
+export interface WalkStopSpec {
+  id: string;
+  label: string;
+  xM: number;
+  zM: number;
+  lookYawDeg: number;
+  lookPitchDeg: number;
+}
+
+export interface WalkStationBlueprint {
+  id: WalkStationId;
+  name: string;
+  shortName: string;
+  country: string;
+  region: string;
+  lat: number;
+  lon: number;
+  baseElevationM: number;
+  biome: 'nunatak-rock' | 'ice-shelf' | 'coastal-island' | 'ice-plateau';
+  sunAzimuthDeg: number;
+  sunElevationDeg: number;
+  startPos: { xM: number; zM: number; yawDeg: number };
+  structures: WalkStructureSpec[];
+  horizonRidges: WalkHorizonRidge[];
+  stops: WalkStopSpec[];
+  snowcatCoords: Array<{ xM: number; zM: number; yawDeg: number }>;
+  propClusters: {
+    fuelDrumsXZ: [number, number];
+    flagLineFrom: [number, number];
+    flagLineTo: [number, number];
+    rockCount: number;
+  };
+}
+
+export interface ProjectedContinentHud {
+  id: string;
+  name: string;
+  shortCode: string;
+  distanceKm: number;
+  bearingDeg: number;
+  peakLabel: string;
+  maxElevM: number;
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
+export interface WalkFrameHudSnapshot {
+  compassDeg: number;
+  pitchDeg: number;
+  fovDeg: number;
+  eyeHeightM: number;
+  groundElevM: number;
+  infragreenActive: boolean;
+  continents: ProjectedContinentHud[];
+}
+
+export interface WalkTelemetry {
+  stationId: WalkStationId;
+  xM: number;
+  zM: number;
+  groundElevM: number;
+  eyeHeightM: number;
+  compassDeg: number;
+  pitchDeg: number;
+  autoWalkActive: boolean;
+  underDeck: boolean;
+  infragreenActive: boolean;
+  selectedLandmark: {
+    id: string;
+    name: string;
+    category: string;
+    dimensionsLabel: string;
+    distanceM: number;
+    bearingDeg: number;
+    summary: string;
+  } | null;
+}
 
 export type GlobeViewLevel = 'overview' | 'alt-50km' | 'alt-10km' | 'npc-ground';
 
@@ -27,6 +155,7 @@ export type SunriseSpinCameraPreset =
   | 'parallel-rays'
   | 'spin-axis'
   | 'horizon-cam'
+  | 'gyro-horizon'
   | 'side-compare'
   | 'north-polaris'
   | 'south-crux'
@@ -56,6 +185,8 @@ export interface SunriseSpinConfig {
   showClimateOverlay: boolean;
   personWeightKg: number;
   cameraPreset: SunriseSpinCameraPreset;
+  horizonAzimuthDeg: number;
+  horizonFollowSun: boolean;
 }
 
 export interface GlobeConfig {
@@ -86,7 +217,8 @@ export type OrbitalCameraPreset =
   | 'earth-closeup'
   | 'south-pole'
   | 'north-pole'
-  | 'ecliptic-side';
+  | 'ecliptic-side'
+  | 'spacetime-well';
 
 export interface OrbitalConfig {
   dayOfYear: number; // 1..365
@@ -132,6 +264,13 @@ export interface VehicleTelemetry {
   pitchDeg: number;
   rollDeg: number;
   ambientTempC: number;
+  windSpeedMs: number;
+  windDirDeg: number;
+  iceThicknessM: number;
+  solarElevDeg: number;
+  nearestStationName: string;
+  nearestStationDistKm: number;
+  nearestStationBearingDeg: number;
   nearestPenguinDistM: number | null;
   wildlifeHits: number;
 }

@@ -50,7 +50,8 @@ const SEASON_PRESETS: Array<{ day: number; label: string; sub: string }> = [
 const CAMERA_PRESETS: Array<{ id: SunriseSpinCameraPreset; label: string }> = [
   { id: 'parallel-rays', label: 'Parallel Rays' },
   { id: 'spin-axis', label: 'Spin Axis' },
-  { id: 'horizon-cam', label: 'Horizon' },
+  { id: 'horizon-cam', label: 'Horizon Eye' },
+  { id: 'gyro-horizon', label: 'Sun-Plane Gyro' },
   { id: 'north-polaris', label: 'Polaris' },
   { id: 'south-crux', label: 'Crux' },
   { id: 'analemma-view', label: 'Analemma' },
@@ -344,12 +345,35 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
     [onUpdateConfig]
   );
 
+  const handleObserverPick = useCallback(
+    (latDeg: number, lonDeg: number) => {
+      onUpdateConfig({
+        latDeg: Number(latDeg.toFixed(1)),
+        lonDeg: Number(lonDeg.toFixed(1)),
+        locationId: 'custom',
+      });
+    },
+    [onUpdateConfig]
+  );
+
+  const handleHorizonLook = useCallback(
+    (azDeg: number) => {
+      onUpdateConfig({
+        horizonFollowSun: false,
+        horizonAzimuthDeg: Math.round(azDeg),
+      });
+    },
+    [onUpdateConfig]
+  );
+
   useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
     const ctrl = new SunriseSpinController(el, config, {
       onClockAdvance: handleClockAdvance,
       onTelemetry: setTelemetry,
+      onObserverPick: handleObserverPick,
+      onHorizonLook: handleHorizonLook,
     });
     controllerRef.current = ctrl;
     return () => {
@@ -357,7 +381,7 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
       controllerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handleClockAdvance]);
+  }, [handleClockAdvance, handleObserverPick, handleHorizonLook]);
 
   useEffect(() => {
     controllerRef.current?.applyConfig(config);
@@ -417,7 +441,7 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
     <div className="relative w-full h-full overflow-hidden bg-[#050912]">
       <div ref={mountRef} className="w-full h-full" />
 
-      {/* Minimal live telemetry pill top-left */}
+      {/* Minimal live telemetry & celestial inspect bar top-left */}
       <div className="fixed top-[68px] left-5 z-20 pointer-events-none flex flex-wrap items-center gap-2">
         <div className="bg-[#09101e]/94 border border-slate-700/75 rounded px-2.5 py-1 text-[10.5px] font-mono text-slate-200 flex items-center gap-2">
           <Sun className={`w-3.5 h-3.5 ${telemetry.isDaylight ? 'text-amber-400' : 'text-sky-400'}`} />
@@ -433,7 +457,169 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
           <Moon className="w-3 h-3 text-slate-300" />
           <span>{telemetry.moonPhaseName}</span>
         </div>
+        {config.cameraPreset !== 'horizon-cam' && (
+          <div className="pointer-events-auto flex items-center gap-1 bg-[#09101e]/94 border border-slate-700/75 rounded p-0.5 text-[10px] font-mono">
+            <button
+              type="button"
+              onClick={() => controllerRef.current?.focusCelestialBody('earth')}
+              className="px-2 py-0.5 rounded bg-slate-800/80 hover:bg-slate-700 text-sky-200 cursor-pointer whitespace-nowrap"
+            >
+              Earth (23.4° Spin)
+            </button>
+            <button
+              type="button"
+              onClick={() => controllerRef.current?.focusCelestialBody('sun')}
+              className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 cursor-pointer whitespace-nowrap"
+            >
+              Sun (Spots)
+            </button>
+            {config.showMoon && (
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.focusCelestialBody('moon')}
+                className="px-2 py-0.5 rounded bg-slate-700/50 hover:bg-slate-600/70 text-slate-100 cursor-pointer whitespace-nowrap"
+              >
+                Moon (Tycho)
+              </button>
+            )}
+            <span className="px-1.5 text-[9.5px] text-emerald-300 whitespace-nowrap">
+              Click globe to stand ({Math.abs(config.latDeg).toFixed(1)}°{config.latDeg >= 0 ? 'N' : 'S'}, {Math.abs(config.lonDeg).toFixed(0)}°{config.lonDeg >= 0 ? 'E' : 'W'})
+            </span>
+          </div>
+        )}
       </div>
+
+      {/* Standing-on-Ground Horizon Eye & Sun-Fixed 23.44° Ball Spin Bar */}
+      {(config.cameraPreset === 'horizon-cam' || config.cameraPreset === 'gyro-horizon') && (
+        <div className="fixed top-[108px] left-5 z-20 pointer-events-auto bg-[#09101e]/94 border border-sky-400/50 rounded-lg px-3 py-2 max-w-[490px] shadow-2xl space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+            <span className="text-sky-300 font-semibold uppercase tracking-wider">
+              {config.cameraPreset === 'gyro-horizon'
+                ? 'Sun Stays Fixed · Tilted 23.4° Ball Spin'
+                : `FPV Standing @ ${Math.abs(config.latDeg).toFixed(1)}°${config.latDeg >= 0 ? 'N' : 'S'} · ${telemetry.isDaylight ? 'Daytime Sky' : telemetry.sunElevDeg > -8 ? 'Twilight' : 'Night Stars'}`}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateConfig({
+                  cameraPreset:
+                    config.cameraPreset === 'gyro-horizon' ? 'horizon-cam' : 'gyro-horizon',
+                })
+              }
+              className="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-400/55 text-amber-200 hover:bg-amber-400/30 cursor-pointer whitespace-nowrap"
+            >
+              {config.cameraPreset === 'gyro-horizon' ? 'Ground Eye' : '23.4° Ball Spin'}
+            </button>
+          </div>
+          <p className="text-[10px] text-slate-300 leading-snug">
+            {config.cameraPreset === 'gyro-horizon'
+              ? `The Sun stays anchored on the right while Earth and the tilted spin-ellipse rotate on the ${config.axialTiltDeg.toFixed(1)}° axis. Click anywhere on the Earth ball to place your observer.`
+              : Math.abs(config.latDeg) < 3
+                ? 'Equator Check (0°): Polaris sits on the North horizon, σ Octantis sits on the South horizon, and the Sun, Orion & planets rise/set vertically E→W! Drag to look around, scroll to zoom.'
+                : config.latDeg > 0
+                  ? 'Northern Sky: Stars wheel counter-clockwise around Polaris in the North, while the Sun arcs across the South. Drag sky to look 360° or switch to Day mode.'
+                  : 'Southern Sky: Stars wheel clockwise around σ Octantis & Crux in the South, while the Sun arcs across the North. Drag sky to look 360°.'}
+          </p>
+          {config.cameraPreset === 'horizon-cam' && (
+            <>
+              {/* Quick Hemisphere & Equator Placement */}
+              <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[9.5px] font-mono">
+                <span className="text-slate-400 mr-0.5">Place:</span>
+                {[
+                  { id: 'equator', lbl: 'Equator 0°', lat: 0, lon: -78.47 },
+                  { id: 'north-mid', lbl: '45°N', lat: 45, lon: 11.5 },
+                  { id: 'north-pole', lbl: '90°N Pole', lat: 89.8, lon: 0 },
+                  { id: 'south-mid', lbl: '45°S', lat: -45, lon: 18.4 },
+                  { id: 'south-pole', lbl: '90°S Pole', lat: -89.8, lon: 0 },
+                ].map((pt) => {
+                  const active = Math.abs(config.latDeg - pt.lat) < 1.2;
+                  return (
+                    <button
+                      key={pt.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateConfig({
+                          locationId: pt.id === 'equator' || pt.id === 'north-pole' || pt.id === 'south-pole' ? pt.id : 'custom',
+                          latDeg: pt.lat,
+                          lonDeg: pt.lon,
+                        })
+                      }
+                      className={`px-1.5 py-0.5 rounded border cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-emerald-400 text-slate-950 border-emerald-300 font-semibold'
+                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      {pt.lbl}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Look Direction + Zenith / Polaris / Crux / Track Sun */}
+              <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[9.5px] font-mono">
+                <button
+                  type="button"
+                  onClick={() => {
+                    controllerRef.current?.setHorizonPitch(14);
+                    onUpdateConfig({ horizonFollowSun: true });
+                  }}
+                  className={`px-1.5 py-0.5 rounded border cursor-pointer whitespace-nowrap ${
+                    config.horizonFollowSun
+                      ? 'bg-amber-400 text-slate-950 border-amber-300 font-semibold'
+                      : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                  }`}
+                >
+                  Track Sun
+                </button>
+                {[
+                  { lbl: 'E Rise', az: 90, pitch: 12 },
+                  { lbl: 'S Crux', az: 180, pitch: 20 },
+                  { lbl: 'W Set', az: 270, pitch: 12 },
+                  { lbl: 'N Polaris', az: 0, pitch: 20 },
+                  { lbl: 'Up Zenith', az: config.horizonAzimuthDeg, pitch: 78 },
+                ].map((dir) => {
+                  const active =
+                    !config.horizonFollowSun &&
+                    dir.lbl !== 'Up Zenith' &&
+                    Math.abs(config.horizonAzimuthDeg - dir.az) < 8;
+                  return (
+                    <button
+                      key={dir.lbl}
+                      type="button"
+                      onClick={() => {
+                        controllerRef.current?.setHorizonPitch(dir.pitch);
+                        onUpdateConfig({ horizonFollowSun: false, horizonAzimuthDeg: dir.az });
+                      }}
+                      className={`px-1.5 py-0.5 rounded border cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-sky-400 text-slate-950 border-sky-300 font-semibold'
+                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      {dir.lbl}
+                    </button>
+                  );
+                })}
+                <input
+                  type="range"
+                  min={0}
+                  max={359}
+                  value={Math.round(config.horizonAzimuthDeg)}
+                  onChange={(e) =>
+                    onUpdateConfig({
+                      horizonFollowSun: false,
+                      horizonAzimuthDeg: Number(e.target.value),
+                    })
+                  }
+                  title="Rotate head 360° along horizon"
+                  className="w-16 accent-sky-400 cursor-pointer ml-1"
+                />
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Right-side Educational Drawer */}
       {!panelOpen ? (

@@ -524,15 +524,15 @@ export class PolarSceneController {
     this.vehicleWake = new VehicleWakeSystem();
     this.scene.add(this.vehicleWake.object);
 
-    // 14 articulated Emperor & Adélie dancing penguins scaled to match the smaller Snowcat
+    // 14 articulated Emperor & Adélie dancing penguins scaled proportionally (~40% height of Snowcat)
     const huddle = buildDancingPenguinHuddle(14);
     this.penguinHuddleGroup = huddle.group;
     this.penguinHuddleEntries = huddle.penguins;
     for (let i = 0; i < huddle.penguins.length; i++) {
       const p = huddle.penguins[i];
-      p.baseX *= 0.48;
-      p.baseZ *= 0.48;
-      p.group.scale.multiplyScalar(0.46);
+      p.baseX *= 0.24;
+      p.baseZ *= 0.24;
+      p.group.scale.multiplyScalar(0.13);
     }
     this.penguinHuddleBaseY = huddle.penguins.map(() => 0);
     this.penguinKnockTimers = huddle.penguins.map(() => 0);
@@ -979,8 +979,9 @@ export class PolarSceneController {
       this.camGoalTarget = null;
     } else if (this.config.liveCamera === 'vehicle-chase') {
       this.config.liveCamera = 'manual';
-      if (Math.abs(this.camera.fov - 45) > 0.1) {
+      if (Math.abs(this.camera.fov - 45) > 0.1 || Math.abs(this.camera.near - 0.15) > 0.01) {
         this.camera.fov = 45;
+        this.camera.near = 0.15;
         this.camera.updateProjectionMatrix();
       }
     }
@@ -1059,6 +1060,25 @@ export class PolarSceneController {
       this.liveWeather
     );
 
+    // Find nearest research station & bearing in world XZ plane
+    let nearestStationName = 'Union Glacier';
+    let nearestStationDistKm = 0;
+    let nearestStationBearingDeg = 0;
+    let bestSq = Infinity;
+    for (let i = 0; i < RESEARCH_STATIONS.length; i++) {
+      const st = RESEARCH_STATIONS[i];
+      const [sx, sz] = latLonToXZ(st.lat, st.lon);
+      const dx = sx - this.vehicleX;
+      const dz = sz - this.vehicleZ;
+      const sq = dx * dx + dz * dz;
+      if (sq < bestSq) {
+        bestSq = sq;
+        nearestStationName = st.shortName;
+        nearestStationDistKm = Math.round(Math.sqrt(sq) * 395);
+        nearestStationBearingDeg = Math.round(((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360);
+      }
+    }
+
     this.callbacks.onVehicleTelemetry({
       active: this.vehicleActive,
       kind: this.vehicleKind,
@@ -1075,6 +1095,13 @@ export class PolarSceneController {
       pitchDeg: Math.round((-this.vehiclePitch * 180) / Math.PI),
       rollDeg: Math.round((-this.vehicleRoll * 180) / Math.PI),
       ambientTempC: probe.temperatureC,
+      windSpeedMs: probe.windSpeedMs,
+      windDirDeg: probe.windDirDeg,
+      iceThicknessM: probe.iceThicknessM,
+      solarElevDeg: probe.solarElevDeg,
+      nearestStationName,
+      nearestStationDistKm,
+      nearestStationBearingDeg,
       nearestPenguinDistM: this.nearestPenguinDistM,
       wildlifeHits: this.wildlifeHits,
     });
@@ -1202,7 +1229,7 @@ export class PolarSceneController {
         const d = Math.hypot(wx - this.vehicleX, wz - this.vehicleZ);
         if (d < minPengWorldDist) minPengWorldDist = d;
 
-        if (canStrike && movingFast && d < 0.13 && this.penguinCooldowns[i] <= 0) {
+        if (canStrike && movingFast && d < 0.085 && this.penguinCooldowns[i] <= 0) {
           this.penguinCooldowns[i] = 4.2;
           this.penguinKnockTimers[i] = 3.8;
           this.wildlifeHits += 1;
@@ -1227,7 +1254,7 @@ export class PolarSceneController {
       const d = Math.hypot(c.x - this.vehicleX, c.z - this.vehicleZ);
       if (d < minPengWorldDist) minPengWorldDist = d;
 
-      if (canStrike && movingFast && d < 0.28 && c.cooldown <= 0) {
+      if (canStrike && movingFast && d < 0.19 && c.cooldown <= 0) {
         c.cooldown = 6.0;
         this.wildlifeHits += 1;
         this.vehicleSpeed *= 0.4;
@@ -1422,11 +1449,11 @@ export class PolarSceneController {
       let speedAlpha = 6.5;
 
       if (this.vehicleCamMode === 'fpv') {
-        // Unobstructed driver/pilot eye position aligned with cockpit windshield overlay
-        const fwdOffset = isAir ? 0.08 : 0.04;
-        const eyeHeight = isAir ? 0.14 : 0.105;
+        // Unobstructed driver/pilot eye position aligned with cockpit height & zero near clipping
+        const fwdOffset = isAir ? 0.08 : 0.036;
+        const eyeHeight = isAir ? 0.135 : 0.072;
         const lookDist = isAir ? 1.9 : 1.35;
-        const lookY = isAir ? vy + 0.08 - this.vehiclePitch * 0.8 : vy + 0.05 - this.vehiclePitch * 0.6;
+        const lookY = isAir ? vy + 0.075 - this.vehiclePitch * 0.8 : vy + 0.044 - this.vehiclePitch * 0.6;
         _camGoal.set(this.vehicleX + sinY * fwdOffset, vy + eyeHeight, this.vehicleZ + cosY * fwdOffset);
         _tgtGoal.set(this.vehicleX + sinY * lookDist, lookY, this.vehicleZ + cosY * lookDist);
         targetFov = isAir ? 66 : 68;
@@ -1448,8 +1475,10 @@ export class PolarSceneController {
         speedAlpha = 7.0;
       }
 
-      if (Math.abs(this.camera.fov - targetFov) > 0.15) {
+      const targetNear = this.vehicleCamMode === 'fpv' ? 0.02 : 0.15;
+      if (Math.abs(this.camera.fov - targetFov) > 0.15 || Math.abs(this.camera.near - targetNear) > 0.005) {
         this.camera.fov = lerp(this.camera.fov, targetFov, 1 - Math.exp(-8 * dt));
+        this.camera.near = targetNear;
         this.camera.updateProjectionMatrix();
       }
 
@@ -1459,8 +1488,9 @@ export class PolarSceneController {
       return;
     }
 
-    if (Math.abs(this.camera.fov - 45) > 0.15) {
+    if (Math.abs(this.camera.fov - 45) > 0.15 || Math.abs(this.camera.near - 0.15) > 0.005) {
       this.camera.fov = lerp(this.camera.fov, 45, 1 - Math.exp(-6 * dt));
+      this.camera.near = 0.15;
       this.camera.updateProjectionMatrix();
     }
 
@@ -1691,7 +1721,7 @@ export class PolarSceneController {
         if (knock > 0) {
           this.penguinKnockTimers[i] = Math.max(0, knock - dt);
           const recover = Math.min(1, knock / 1.2);
-          p.group.position.set(p.baseX, by + 0.03 * recover, p.baseZ);
+          p.group.position.set(p.baseX, by + 0.012 * recover, p.baseZ);
           p.group.rotation.z = Math.PI * 0.48 * recover;
           p.group.rotation.x = Math.sin(knock * 9) * 0.25 * recover;
           p.group.rotation.y = p.baseYaw + knock * 2.5;
@@ -1704,8 +1734,8 @@ export class PolarSceneController {
         if (p.danceStyle === 0) {
           // Classic joyful left-right waddle & flipper flap
           p.group.position.set(
-            p.baseX + sway * 0.028,
-            by + Math.abs(Math.sin(pt)) * p.hopAmp * 0.6,
+            p.baseX + sway * 0.008,
+            by + Math.abs(Math.sin(pt)) * p.hopAmp * 0.2,
             p.baseZ
           );
           p.group.rotation.z = sway * 0.28;
@@ -1718,7 +1748,7 @@ export class PolarSceneController {
         } else if (p.danceStyle === 1) {
           // Happy hop-bounce dance with alternating flipper cheer
           const bounce = Math.max(0, Math.sin(pt * 1.35));
-          p.group.position.set(p.baseX, by + bounce * bounce * p.hopAmp * 1.6, p.baseZ);
+          p.group.position.set(p.baseX, by + bounce * bounce * p.hopAmp * 0.55, p.baseZ);
           p.group.rotation.z = Math.sin(pt * 0.7) * 0.18;
           p.group.rotation.y = p.baseYaw + Math.sin(pt * 0.55) * 0.45;
           p.leftFlipper.rotation.z = -(0.35 + bounce * 0.95);
@@ -1728,9 +1758,9 @@ export class PolarSceneController {
         } else {
           // Side-shimmy head-bop groove
           p.group.position.set(
-            p.baseX + Math.sin(pt * 0.8) * 0.036,
-            by + Math.max(0, Math.cos(pt * 2.0)) * p.hopAmp * 0.75,
-            p.baseZ + Math.cos(pt * 0.8) * 0.018
+            p.baseX + Math.sin(pt * 0.8) * 0.011,
+            by + Math.max(0, Math.cos(pt * 2.0)) * p.hopAmp * 0.26,
+            p.baseZ + Math.cos(pt * 0.8) * 0.006
           );
           p.group.rotation.z = Math.cos(pt * 1.2) * 0.24;
           p.group.rotation.y = p.baseYaw + Math.sin(pt * 0.65) * 0.52;

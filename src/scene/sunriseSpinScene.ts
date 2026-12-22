@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { MOON_ORBIT_INCLINATION_DEG, computeOrbitalState } from '../data/astronomy';
+import {
+  EARTH_OBLIQUITY_DEG,
+  MOON_ORBIT_INCLINATION_DEG,
+  computeOrbitalState,
+} from '../data/astronomy';
 import {
   computeDeclinationDeg,
   computeEquationOfTimeMin,
@@ -10,7 +14,7 @@ import {
 import {
   createCoronaGlowTexture,
   createEarthTextures,
-  createMoonTexture,
+  createMoonTextures,
   createSunTexture,
 } from './earthTextures';
 import type { SunriseSpinCameraPreset, SunriseSpinConfig } from '../types';
@@ -44,9 +48,13 @@ export interface SunriseLiveTelemetry {
 const _tmpV = new THREE.Vector3();
 const _obsWorld = new THREE.Vector3();
 const _obsUp = new THREE.Vector3();
+const _obsEast = new THREE.Vector3();
+const _obsSouth = new THREE.Vector3();
+const _lookDir = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
 const _tgtGoal = new THREE.Vector3();
 const _sunDir = new THREE.Vector3(1, 0, 0);
+const _eclipticUp = new THREE.Vector3(0, 1, 0);
 const _radialLocal = new THREE.Vector3();
 const _worldQuat = new THREE.Quaternion();
 
@@ -93,19 +101,26 @@ function createStarfield(count = 1400): THREE.Points {
 
 function makeTextSprite(text: string, color: string, scale = 0.28): THREE.Sprite {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 64;
+  const tmp = canvas.getContext('2d')!;
+  const font = 'bold 34px "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace';
+  tmp.font = font;
+  const tw = Math.ceil(tmp.measureText(text).width);
+  canvas.width = Math.max(128, tw + 40);
+  canvas.height = 68;
   const ctx = canvas.getContext('2d')!;
-  ctx.font = 'bold 34px ui-monospace, SFMono-Regular, monospace';
+  ctx.font = font;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = color;
-  ctx.fillText(text, 128, 32);
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(scale * 4, scale, 1);
+  sprite.scale.set(scale * (canvas.width / canvas.height), scale, 1);
   return sprite;
 }
 
@@ -214,6 +229,8 @@ export class SunriseSpinController {
   private readonly sunRayFromObs: THREE.Line;
   private readonly sunRayMat: THREE.LineBasicMaterial;
   private readonly obsMarkerMat: THREE.MeshStandardMaterial;
+  private readonly obsMast: THREE.Mesh;
+  private readonly obsHead: THREE.Mesh;
   private readonly gravityArrow: THREE.ArrowHelper;
   private readonly centrifugalArrow: THREE.ArrowHelper;
   private readonly summerWedgeMesh: THREE.Mesh;
@@ -224,8 +241,11 @@ export class SunriseSpinController {
   private readonly winterSetPin: THREE.Mesh;
   private readonly curRisePin: THREE.Mesh;
   private readonly curSetPin: THREE.Mesh;
+  private readonly eclipticRing: THREE.Line;
 
   // Celestial & climate layers
+  private readonly farSunGroup: THREE.Group;
+  private readonly sunCoreMesh: THREE.Mesh;
   private readonly moonGroup: THREE.Group;
   private readonly moonOrbitTilt: THREE.Group;
   private readonly moonMesh: THREE.Mesh;
@@ -233,15 +253,26 @@ export class SunriseSpinController {
   private readonly planetNodes: PlanetNode[] = [];
   private readonly northStarsGroup: THREE.Group;
   private readonly southStarsGroup: THREE.Group;
+  private readonly celestialDomeGroup: THREE.Group;
+  private readonly celestialNorthGroup: THREE.Group;
+  private readonly celestialSouthGroup: THREE.Group;
+  private readonly celestialEquatorGroup: THREE.Group;
+  private readonly starPointMats: THREE.PointsMaterial[] = [];
+  private readonly constellationLineMats: THREE.LineBasicMaterial[] = [];
+  private readonly horizonDomeGroup: THREE.Group;
+  private readonly horizonSkyMat: THREE.ShaderMaterial;
   private readonly hotspotGroup: THREE.Group;
   private readonly hotspotRingOuter: THREE.Mesh;
   private readonly analemmaGroup: THREE.Group;
   private readonly analemmaLine: THREE.Line;
   private readonly analemmaDot: THREE.Mesh;
+  private earthMesh!: THREE.Mesh;
 
   private config: SunriseSpinConfig;
   private readonly onClockAdvance: (nextDayOfYear: number, nextUtcHour: number) => void;
   private readonly onTelemetry: (tel: SunriseLiveTelemetry) => void;
+  private readonly onObserverPick?: (latDeg: number, lonDeg: number) => void;
+  private readonly onHorizonLook?: (azDeg: number) => void;
 
   private rafId = 0;
   private disposed = false;
@@ -254,10 +285,23 @@ export class SunriseSpinController {
   private lastAnalemmaTilt = -1;
   private lastPreset: SunriseSpinCameraPreset = 'parallel-rays';
   private userDragging = false;
+  private isHorizonDragging = false;
+  private lastDragPos = { x: 0, y: 0 };
+  private horizonPitchDeg = 14;
   private cameraLockedToPreset = true;
+  private focusBody: 'earth' | 'sun' | 'moon' = 'earth';
+  private horizonFovDeg = 66;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
+  private pointerDownPos = { x: 0, y: 0 };
+  private readonly nightSpaceColor = new THREE.Color(0x050912);
+  private readonly daySkyColor = new THREE.Color(0x1b5299);
+  private readonly twilightSkyColor = new THREE.Color(0x172447);
+  private readonly workingBgColor = new THREE.Color(0x050912);
   private dayTex: THREE.CanvasTexture;
   private nightTex: THREE.CanvasTexture;
   private moonTex: THREE.CanvasTexture;
+  private moonBumpTex: THREE.CanvasTexture;
   private sunTex: THREE.CanvasTexture;
   private glowTex: THREE.CanvasTexture;
 
@@ -267,12 +311,16 @@ export class SunriseSpinController {
     callbacks: {
       onClockAdvance: (nextDayOfYear: number, nextUtcHour: number) => void;
       onTelemetry: (tel: SunriseLiveTelemetry) => void;
+      onObserverPick?: (latDeg: number, lonDeg: number) => void;
+      onHorizonLook?: (azDeg: number) => void;
     }
   ) {
     this.container = container;
     this.config = { ...initialConfig };
     this.onClockAdvance = callbacks.onClockAdvance;
     this.onTelemetry = callbacks.onTelemetry;
+    this.onObserverPick = callbacks.onObserverPick;
+    this.onHorizonLook = callbacks.onHorizonLook;
     this.lastDay = initialConfig.dayOfYear;
     this.lastHour = initialConfig.utcHour;
 
@@ -296,16 +344,15 @@ export class SunriseSpinController {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x050912);
-    this.scene.add(createStarfield(this.isSoftwareGl ? 650 : 1400));
 
-    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.08, 220);
+    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.08, 420);
     this.camera.position.set(1.3, 1.85, 8.2);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
-    this.controls.minDistance = 2.6;
-    this.controls.maxDistance = 24;
+    this.controls.minDistance = 0.75;
+    this.controls.maxDistance = 32;
     this.controls.target.set(0.3, 0, 0);
     this.controls.addEventListener('start', () => {
       this.userDragging = true;
@@ -316,27 +363,30 @@ export class SunriseSpinController {
     });
 
     // Subtle cool ambient + strong parallel sun from +X
-    this.scene.add(new THREE.AmbientLight(0x88b4e6, 0.35));
-    const sunLight = new THREE.DirectionalLight(0xfff1cc, 2.2);
-    sunLight.position.set(22, 0, 0);
+    this.scene.add(new THREE.AmbientLight(0x88b4e6, 0.36));
+    const sunLight = new THREE.DirectionalLight(0xfff1cc, 2.35);
+    sunLight.position.set(24, 0, 0);
     this.scene.add(sunLight);
 
-    const textures = createEarthTextures(this.renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const textures = createEarthTextures(maxAniso);
     this.dayTex = textures.dayMap;
     this.nightTex = textures.nightMap;
-    this.moonTex = createMoonTexture(this.renderer.capabilities.getMaxAnisotropy());
-    this.sunTex = createSunTexture(this.renderer.capabilities.getMaxAnisotropy());
+    const moonMaps = createMoonTextures(maxAniso);
+    this.moonTex = moonMaps.map;
+    this.moonBumpTex = moonMaps.bumpMap;
+    this.sunTex = createSunTexture(maxAniso);
     this.glowTex = createCoronaGlowTexture();
 
-    // Far-away Sun sphere on +X
-    const farSunGroup = new THREE.Group();
-    farSunGroup.position.set(12.2, 0, 0);
-    farSunGroup.add(
-      new THREE.Mesh(
-        new THREE.SphereGeometry(1.18, 28, 20),
-        new THREE.MeshBasicMaterial({ map: this.sunTex })
-      )
+    // Far-away Sun sphere on +X with visible solar granulation & active sunspots
+    this.farSunGroup = new THREE.Group();
+    this.farSunGroup.position.set(12.2, 0, 0);
+    this.sunCoreMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(1.22, 64, 48),
+      new THREE.MeshBasicMaterial({ map: this.sunTex })
     );
+    this.sunCoreMesh.rotation.y = Math.PI * 0.45;
+    this.farSunGroup.add(this.sunCoreMesh);
     const corona = new THREE.Sprite(
       new THREE.SpriteMaterial({
         map: this.glowTex,
@@ -345,13 +395,16 @@ export class SunriseSpinController {
         depthWrite: false,
       })
     );
-    corona.scale.set(5.6, 5.6, 1);
-    farSunGroup.add(corona);
-    this.scene.add(farSunGroup);
+    corona.scale.set(5.4, 5.4, 1);
+    this.farSunGroup.add(corona);
+    this.scene.add(this.farSunGroup);
 
-    const sunBadge = makeTextSprite('SUN → (149.6M km)', '#fde68a', 0.28);
-    sunBadge.position.set(6.3, 2.2, 0);
+    const sunBadge = makeTextSprite('SUN · Sunspots (149.6M km)', '#fde68a', 0.28);
+    sunBadge.position.set(12.2, 2.05, 0);
     this.scene.add(sunBadge);
+
+    // 23.44°-tilted Spin-Ball Reference Ellipse (attached later to earthTiltGroup so it tilts with the ball!)
+    this.eclipticRing = createRing(EARTH_R + 1.28, 0xfbbf24, 0.44, 0);
 
     // Fixed Terminator Ring (perpendicular to incoming +X parallel sunrays)
     const terminator = createRing(EARTH_R + 0.14, 0x38bdf8, 0.5);
@@ -456,9 +509,10 @@ export class SunriseSpinController {
     this.analemmaGroup.add(this.analemmaLine, this.analemmaDot, analemmaLbl);
     this.scene.add(this.analemmaGroup);
 
-    // Tilted Earth frame + daily spin group
+    // Tilted Earth frame + daily spin group (23.44° tilted spin ellipse lives inside this!)
     this.earthTiltGroup = new THREE.Group();
     this.scene.add(this.earthTiltGroup);
+    this.earthTiltGroup.add(this.eclipticRing);
 
     const axisRod = new THREE.Mesh(
       new THREE.CylinderGeometry(0.018, 0.018, EARTH_R * 3.15, 10),
@@ -585,6 +639,270 @@ export class SunriseSpinController {
     this.southStarsGroup.add(ptrLbl);
     this.earthTiltGroup.add(this.southStarsGroup);
 
+    // Full 360° Sidereal Celestial Night-Sky Sphere rotating relative to Sun with Earth's orbit!
+    // Aligned with Earth's 23.44° spin axis so Polaris = +Y (North) and Sigma Octantis = -Y (South),
+    // while Celestial Equator (0°) passes straight through Zenith when standing on Earth's Equator.
+    this.celestialDomeGroup = new THREE.Group();
+    this.celestialNorthGroup = new THREE.Group();
+    this.celestialSouthGroup = new THREE.Group();
+    this.celestialEquatorGroup = new THREE.Group();
+    this.celestialDomeGroup.add(
+      this.celestialNorthGroup,
+      this.celestialSouthGroup,
+      this.celestialEquatorGroup
+    );
+    this.earthTiltGroup.add(this.celestialDomeGroup);
+
+    const SKY_R = 150;
+    const raDecToVec = (raH: number, decDeg: number, radius = SKY_R): THREE.Vector3 => {
+      const alpha = (raH - 18) * 15 * DEG2RAD;
+      const dec = decDeg * DEG2RAD;
+      return new THREE.Vector3(
+        Math.cos(dec) * Math.cos(alpha) * radius,
+        Math.sin(dec) * radius,
+        -Math.cos(dec) * Math.sin(alpha) * radius
+      );
+    };
+
+    const addSkyConstellation = (
+      target: THREE.Group,
+      label: string,
+      labelColor: string,
+      lineColor: number,
+      nodes: Array<{ ra: number; dec: number; size?: number; color?: number }>,
+      edges: Array<[number, number]>,
+      labelIdx = 0
+    ) => {
+      const starGeo = new THREE.SphereGeometry(1, 10, 8);
+      const vecs = nodes.map((n) => raDecToVec(n.ra, n.dec, SKY_R));
+      nodes.forEach((n, i) => {
+        const m = new THREE.Mesh(
+          starGeo,
+          new THREE.MeshBasicMaterial({ color: n.color ?? 0xf8fafc })
+        );
+        m.position.copy(vecs[i]);
+        m.scale.setScalar((n.size ?? 0.34) * 2.55);
+        target.add(m);
+      });
+      const lineMat = new THREE.LineBasicMaterial({
+        color: lineColor,
+        transparent: true,
+        opacity: 0.65,
+      });
+      this.constellationLineMats.push(lineMat);
+      for (const [a, b] of edges) {
+        target.add(
+          new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([vecs[a], vecs[b]]),
+            lineMat
+          )
+        );
+      }
+      const sp = makeTextSprite(label, labelColor, 4.1);
+      sp.position.copy(vecs[labelIdx]).multiplyScalar(0.96).add(new THREE.Vector3(0, 4.2, 0));
+      target.add(sp);
+    };
+
+    // Random seeded star distributions split into North (+Y) & South (-Y) celestial hemispheres + Milky Way band
+    const makeHemisphereStars = (hemi: 'north' | 'south' | 'milkyway', count: number, colorHex: number, size: number) => {
+      const pos = new Float32Array(count * 3);
+      let seed = hemi === 'north' ? 1903 : hemi === 'south' ? 4099 : 8821;
+      const rand = () => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      };
+      for (let i = 0; i < count; i++) {
+        if (hemi === 'milkyway') {
+          // Galactic plane tilted ~62.6° to Celestial Equator
+          const galLon = rand() * Math.PI * 2;
+          const galLat = (rand() + rand() - 1) * 0.24;
+          const r = SKY_R + 4 + rand() * 14;
+          const gx = Math.cos(galLat) * Math.cos(galLon) * r;
+          const gy = Math.sin(galLat) * r;
+          const gz = Math.cos(galLat) * Math.sin(galLon) * r;
+          // Rotate by ~62° around X so Milky Way sweeps through Cassiopeia, Orion & Crux
+          const tilt = 62 * DEG2RAD;
+          const y1 = gy * Math.cos(tilt) - gz * Math.sin(tilt);
+          const z1 = gy * Math.sin(tilt) + gz * Math.cos(tilt);
+          pos[i * 3] = gx;
+          pos[i * 3 + 1] = y1;
+          pos[i * 3 + 2] = z1;
+        } else {
+          const r = SKY_R + 4 + rand() * 20;
+          const u = hemi === 'north' ? rand() : -rand();
+          const th = rand() * Math.PI * 2;
+          const s = Math.sqrt(1 - u * u);
+          pos[i * 3] = r * s * Math.cos(th);
+          pos[i * 3 + 1] = r * u;
+          pos[i * 3 + 2] = r * s * Math.sin(th);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      const mat = new THREE.PointsMaterial({
+        color: colorHex,
+        size,
+        transparent: true,
+        opacity: hemi === 'milkyway' ? 0.45 : 0.88,
+        sizeAttenuation: true,
+        depthWrite: false,
+      });
+      this.starPointMats.push(mat);
+      return new THREE.Points(geo, mat);
+    };
+
+    this.celestialNorthGroup.add(makeHemisphereStars('north', this.isSoftwareGl ? 360 : 750, 0xe2e8f0, 0.86));
+    this.celestialSouthGroup.add(makeHemisphereStars('south', this.isSoftwareGl ? 360 : 750, 0xdbeafe, 0.86));
+    this.celestialEquatorGroup.add(makeHemisphereStars('milkyway', this.isSoftwareGl ? 450 : 950, 0x93c5fd, 0.62));
+
+    // Faint Celestial Grid Rings (Equatorial 0°, +30°/+60° N, -30°/-60° S)
+    const eqRing = createRing(SKY_R - 0.5, 0xfde047, 0.16, 0);
+    this.celestialEquatorGroup.add(eqRing);
+    for (const dec of [30, 60]) {
+      const dr = Math.cos(dec * DEG2RAD) * (SKY_R - 0.5);
+      const dy = Math.sin(dec * DEG2RAD) * (SKY_R - 0.5);
+      this.celestialNorthGroup.add(createRing(dr, 0xf9a8d4, 0.14, dy));
+    }
+    for (const dec of [-30, -60]) {
+      const dr = Math.cos(dec * DEG2RAD) * (SKY_R - 0.5);
+      const dy = Math.sin(dec * DEG2RAD) * (SKY_R - 0.5);
+      this.celestialSouthGroup.add(createRing(dr, 0x38bdf8, 0.14, dy));
+    }
+
+    // Northern Hemisphere Constellations (real RA / Dec)
+    addSkyConstellation(
+      this.celestialNorthGroup,
+      '★ POLARIS (N. Pole)',
+      '#fef08a',
+      0xf9a8d4,
+      [{ ra: 2.53, dec: 89.26, size: 0.58, color: 0xfff8dc }],
+      [],
+      0
+    );
+    addSkyConstellation(
+      this.celestialNorthGroup,
+      'Big Dipper (Ursa Major)',
+      '#7dd3fc',
+      0x7dd3fc,
+      [
+        { ra: 13.79, dec: 49.3, size: 0.36 }, // Alkaid
+        { ra: 13.4, dec: 54.9, size: 0.36 },  // Mizar
+        { ra: 12.9, dec: 55.9, size: 0.35 },  // Alioth
+        { ra: 12.25, dec: 57.0, size: 0.32 }, // Megrez
+        { ra: 11.9, dec: 53.7, size: 0.34 },  // Phecda
+        { ra: 11.03, dec: 56.4, size: 0.38, color: 0xfef08a }, // Merak
+        { ra: 11.06, dec: 61.75, size: 0.42, color: 0xfef08a }, // Dubhe
+      ],
+      [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 3]],
+      2
+    );
+    addSkyConstellation(
+      this.celestialNorthGroup,
+      'Cassiopeia',
+      '#c4b5fd',
+      0xc4b5fd,
+      [
+        { ra: 0.15, dec: 59.1, size: 0.34 },
+        { ra: 0.67, dec: 56.5, size: 0.36 },
+        { ra: 0.95, dec: 60.7, size: 0.36 },
+        { ra: 1.43, dec: 60.2, size: 0.34 },
+        { ra: 1.91, dec: 63.6, size: 0.32 },
+      ],
+      [[0, 1], [1, 2], [2, 3], [3, 4]],
+      2
+    );
+    addSkyConstellation(
+      this.celestialNorthGroup,
+      'Vega · Cygnus',
+      '#a5f3fc',
+      0x67e8f9,
+      [
+        { ra: 18.62, dec: 38.78, size: 0.48, color: 0xe0f2fe }, // Vega
+        { ra: 20.69, dec: 45.28, size: 0.42, color: 0xf8fafc }, // Deneb
+        { ra: 20.37, dec: 40.26, size: 0.34 }, // Sadr
+        { ra: 19.51, dec: 27.96, size: 0.34, color: 0xfde68a }, // Albireo
+        { ra: 20.77, dec: 33.97, size: 0.32 }, // Gienah
+        { ra: 19.75, dec: 45.13, size: 0.32 }, // Delta Cyg
+      ],
+      [[1, 2], [2, 3], [4, 2], [2, 5]],
+      0
+    );
+
+    // Southern Hemisphere Constellations (real RA / Dec)
+    addSkyConstellation(
+      this.celestialSouthGroup,
+      'σ Octantis (S. Pole)',
+      '#7dd3fc',
+      0x38bdf8,
+      [{ ra: 21.15, dec: -88.95, size: 0.44, color: 0xbae6fd }],
+      [],
+      0
+    );
+    addSkyConstellation(
+      this.celestialSouthGroup,
+      'Southern Cross (Crux)',
+      '#bae6fd',
+      0x38bdf8,
+      [
+        { ra: 12.44, dec: -63.1, size: 0.48, color: 0xe0f2fe }, // Acrux
+        { ra: 12.52, dec: -57.1, size: 0.42, color: 0xfef08a }, // Gacrux
+        { ra: 12.79, dec: -59.7, size: 0.44, color: 0xbae6fd }, // Mimosa
+        { ra: 12.25, dec: -58.7, size: 0.34, color: 0xe2e8f0 }, // Imai
+        { ra: 14.06, dec: -60.37, size: 0.44, color: 0xbae6fd }, // Beta Cen
+        { ra: 14.66, dec: -60.83, size: 0.54, color: 0xfde047 }, // Alpha Cen
+      ],
+      [[0, 1], [2, 3], [4, 5]],
+      1
+    );
+    addSkyConstellation(
+      this.celestialSouthGroup,
+      'Canopus (Carina)',
+      '#fef08a',
+      0x7dd3fc,
+      [
+        { ra: 6.4, dec: -52.7, size: 0.54, color: 0xfff8dc }, // Canopus
+        { ra: 9.22, dec: -69.7, size: 0.38 }, // Miaplacidus
+        { ra: 8.38, dec: -59.5, size: 0.36 }, // Avior
+      ],
+      [[0, 2], [2, 1]],
+      0
+    );
+
+    // Equatorial Belt Constellations (visible from North, South, AND straight overhead on Equator!)
+    addSkyConstellation(
+      this.celestialEquatorGroup,
+      'Orion (Celestial Equator)',
+      '#fde68a',
+      0xfbbf24,
+      [
+        { ra: 5.92, dec: 7.4, size: 0.48, color: 0xfb923c }, // Betelgeuse
+        { ra: 5.42, dec: 6.3, size: 0.36, color: 0xe0f2fe }, // Bellatrix
+        { ra: 5.53, dec: -0.3, size: 0.38, color: 0xe0f2fe }, // Mintaka (Belt)
+        { ra: 5.6, dec: -1.2, size: 0.4, color: 0xe0f2fe }, // Alnilam (Belt)
+        { ra: 5.68, dec: -1.9, size: 0.38, color: 0xe0f2fe }, // Alnitak (Belt)
+        { ra: 5.24, dec: -8.2, size: 0.5, color: 0xbae6fd }, // Rigel
+        { ra: 5.79, dec: -9.67, size: 0.36 }, // Saiph
+        { ra: 6.75, dec: -16.7, size: 0.6, color: 0xfffbeb }, // Sirius!
+      ],
+      [[0, 1], [0, 4], [1, 2], [2, 3], [3, 4], [2, 5], [4, 6], [5, 6], [4, 7]],
+      3
+    );
+    addSkyConstellation(
+      this.celestialEquatorGroup,
+      'Scorpius (Antares)',
+      '#fda4af',
+      0xfb7185,
+      [
+        { ra: 16.49, dec: -26.4, size: 0.5, color: 0xfb7185 }, // Antares
+        { ra: 16.09, dec: -19.8, size: 0.34 },
+        { ra: 16.0, dec: -22.6, size: 0.36 },
+        { ra: 16.84, dec: -34.3, size: 0.34 },
+        { ra: 17.56, dec: -37.1, size: 0.42, color: 0xe0f2fe }, // Shaula
+      ],
+      [[1, 2], [2, 0], [0, 3], [3, 4]],
+      0
+    );
+
     this.earthSpinGroup = new THREE.Group();
     this.earthTiltGroup.add(this.earthSpinGroup);
 
@@ -650,7 +968,8 @@ export class SunriseSpinController {
       `,
     });
 
-    this.earthSpinGroup.add(new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, 64, 48), this.earthMat));
+    this.earthMesh = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, 64, 48), this.earthMat);
+    this.earthSpinGroup.add(this.earthMesh);
 
     // Atmospheric Fresnel glow shell
     const atmo = new THREE.Mesh(
@@ -711,14 +1030,22 @@ export class SunriseSpinController {
     this.observerFrame.add(createRing(0.46, 0x94a3b8, 0.85, 0.004));
 
     const nLbl = makeTextSprite('N', '#f87171', 0.09);
-    nLbl.position.set(0, 0.05, -0.52);
+    nLbl.position.set(0, 0.055, -0.52);
     const sLbl = makeTextSprite('S', '#94a3b8', 0.085);
-    sLbl.position.set(0, 0.05, 0.52);
+    sLbl.position.set(0, 0.055, 0.52);
     const eLbl = makeTextSprite('E', '#fbbf24', 0.09);
-    eLbl.position.set(0.52, 0.05, 0);
+    eLbl.position.set(0.52, 0.055, 0);
     const wLbl = makeTextSprite('W', '#7dd3fc', 0.09);
-    wLbl.position.set(-0.52, 0.05, 0);
-    this.observerFrame.add(nLbl, sLbl, eLbl, wLbl);
+    wLbl.position.set(-0.52, 0.055, 0);
+    const neLbl = makeTextSprite('NE', '#94a3b8', 0.065);
+    neLbl.position.set(0.36, 0.048, -0.36);
+    const seLbl = makeTextSprite('SE', '#94a3b8', 0.065);
+    seLbl.position.set(0.36, 0.048, 0.36);
+    const swLbl = makeTextSprite('SW', '#94a3b8', 0.065);
+    swLbl.position.set(-0.36, 0.048, 0.36);
+    const nwLbl = makeTextSprite('NW', '#94a3b8', 0.065);
+    nwLbl.position.set(-0.36, 0.048, -0.36);
+    this.observerFrame.add(nLbl, sLbl, eLbl, wLbl, neLbl, seLbl, swLbl, nwLbl);
 
     this.obsMarkerMat = new THREE.MeshStandardMaterial({
       color: 0xfbbf24,
@@ -726,11 +1053,11 @@ export class SunriseSpinController {
       emissiveIntensity: 1.4,
       roughness: 0.2,
     });
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.02, 0.16, 10), this.obsMarkerMat);
-    mast.position.y = 0.08;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.042, 12, 10), this.obsMarkerMat);
-    head.position.y = 0.17;
-    this.observerFrame.add(mast, head);
+    this.obsMast = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.02, 0.16, 10), this.obsMarkerMat);
+    this.obsMast.position.y = 0.08;
+    this.obsHead = new THREE.Mesh(new THREE.SphereGeometry(0.042, 12, 10), this.obsMarkerMat);
+    this.obsHead.position.y = 0.17;
+    this.observerFrame.add(this.obsMast, this.obsHead);
 
     this.comparisonGroup = new THREE.Group();
     this.summerWedgeMesh = new THREE.Mesh(
@@ -762,6 +1089,90 @@ export class SunriseSpinController {
     );
     this.observerFrame.add(this.comparisonGroup);
 
+    // Local Standing Ground Horizon & Atmospheric Sky Dome (active ONLY in Horizon Eye FPV!)
+    this.horizonDomeGroup = new THREE.Group();
+    this.horizonDomeGroup.visible = false;
+    const terrainDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(3.2, 64),
+      new THREE.MeshBasicMaterial({ color: 0x0b1526, side: THREE.DoubleSide })
+    );
+    terrainDisc.rotation.x = -Math.PI / 2;
+    terrainDisc.position.y = -0.025;
+    this.horizonDomeGroup.add(terrainDisc);
+    this.horizonDomeGroup.add(createRing(3.2, 0x38bdf8, 0.72, -0.02));
+    this.horizonDomeGroup.add(createRing(2.1, 0x1e293b, 0.55, -0.02));
+    this.horizonDomeGroup.add(createRing(1.05, 0x1e293b, 0.45, -0.02));
+    for (let deg = 0; deg < 360; deg += 30) {
+      const a = deg * DEG2RAD;
+      const spoke = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(Math.sin(a) * 0.46, -0.018, -Math.cos(a) * 0.46),
+          new THREE.Vector3(Math.sin(a) * 3.18, -0.018, -Math.cos(a) * 3.18),
+        ]),
+        new THREE.LineBasicMaterial({ color: deg % 90 === 0 ? 0x64748b : 0x1e293b, transparent: true, opacity: 0.75 })
+      );
+      this.horizonDomeGroup.add(spoke);
+    }
+    const horizonCompass: Array<{ az: number; txt: string; col: string; scale: number }> = [
+      { az: 0, txt: 'N · North', col: '#f87171', scale: 0.16 },
+      { az: 45, txt: 'NE', col: '#94a3b8', scale: 0.11 },
+      { az: 90, txt: 'E · East (Rise)', col: '#fde68a', scale: 0.16 },
+      { az: 135, txt: 'SE', col: '#94a3b8', scale: 0.11 },
+      { az: 180, txt: 'S · South', col: '#7dd3fc', scale: 0.16 },
+      { az: 225, txt: 'SW', col: '#94a3b8', scale: 0.11 },
+      { az: 270, txt: 'W · West (Set)', col: '#bae6fd', scale: 0.16 },
+      { az: 315, txt: 'NW', col: '#94a3b8', scale: 0.11 },
+    ];
+    for (const hc of horizonCompass) {
+      const a = hc.az * DEG2RAD;
+      const sp = makeTextSprite(hc.txt, hc.col, hc.scale);
+      sp.position.set(Math.sin(a) * 3.02, 0.12, -Math.cos(a) * 3.02);
+      this.horizonDomeGroup.add(sp);
+    }
+
+    this.horizonSkyMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uSunLocal: { value: new THREE.Vector3(1, 0, 0) },
+        uSunElevDeg: { value: 25 },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.BackSide,
+      vertexShader: /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uSunLocal;
+        uniform float uSunElevDeg;
+        varying vec3 vDir;
+        void main() {
+          vec3 d = normalize(vDir);
+          float h = clamp(d.y, -0.2, 1.0);
+          float sunDot = max(0.0, dot(d, normalize(uSunLocal)));
+          float dayAmt = smoothstep(-5.0, 12.0, uSunElevDeg);
+          float twiAmt = exp(-pow((uSunElevDeg + 1.5) / 5.5, 2.0));
+          float horizBand = exp(-max(0.0, h) * 4.5);
+
+          vec3 dayCol = mix(vec3(0.42, 0.68, 0.94), vec3(0.09, 0.28, 0.62), smoothstep(0.0, 0.72, h));
+          vec3 twiCol = mix(vec3(0.88, 0.42, 0.16), vec3(0.08, 0.14, 0.34), smoothstep(0.0, 0.55, h));
+          twiCol += vec3(0.95, 0.52, 0.18) * pow(sunDot, 4.0) * horizBand * 0.7;
+
+          vec3 col = mix(vec3(0.02, 0.04, 0.09), twiCol, twiAmt);
+          col = mix(col, dayCol, dayAmt);
+          float alpha = clamp(dayAmt * mix(0.68, 0.42, smoothstep(0.0, 0.7, h)) + twiAmt * horizBand * 0.55, 0.0, 0.75);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    const skySphere = new THREE.Mesh(new THREE.SphereGeometry(46, 36, 24), this.horizonSkyMat);
+    skySphere.renderOrder = -1;
+    this.horizonDomeGroup.add(skySphere);
+    this.observerFrame.add(this.horizonDomeGroup);
+
     // Observer-to-Sun line
     this.sunRayMat = new THREE.LineBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.92 });
     this.sunRayFromObs = new THREE.Line(
@@ -777,17 +1188,26 @@ export class SunriseSpinController {
     this.forcesGroup.add(this.gravityArrow, this.centrifugalArrow);
     this.scene.add(this.forcesGroup);
 
-    // Moon orbiting Earth on its inclined 5.14° plane with real phases lit from +X Sun!
+    // Moon orbiting Earth along a 23.44°-referenced tilted plane with Tycho crater & lunar relief bumpMap
     this.moonGroup = new THREE.Group();
     this.moonOrbitTilt = new THREE.Group();
+    this.moonOrbitTilt.rotation.z = -(EARTH_OBLIQUITY_DEG - MOON_ORBIT_INCLINATION_DEG) * DEG2RAD;
     this.moonOrbitTilt.rotation.x = MOON_ORBIT_INCLINATION_DEG * DEG2RAD;
-    this.moonOrbitTilt.add(createRing(3.55, 0x94a3b8, 0.36));
+    this.moonOrbitTilt.add(createRing(3.65, 0x94a3b8, 0.42));
     this.moonMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.32, 24, 18),
-      new THREE.MeshStandardMaterial({ map: this.moonTex, roughness: 0.92, metalness: 0.02 })
+      new THREE.SphereGeometry(0.42, 64, 48),
+      new THREE.MeshStandardMaterial({
+        map: this.moonTex,
+        bumpMap: this.moonBumpTex,
+        bumpScale: 0.045,
+        roughness: 0.9,
+        metalness: 0.02,
+        emissive: 0x1e293b,
+        emissiveIntensity: 0.32,
+      })
     );
-    const moonLbl = makeTextSprite('MOON', '#e2e8f0', 0.19);
-    moonLbl.position.set(0, 0.48, 0);
+    const moonLbl = makeTextSprite('MOON · Tycho Crater', '#cbd5e1', 0.19);
+    moonLbl.position.set(0, 0.62, 0);
     this.moonMesh.add(moonLbl);
     this.moonOrbitTilt.add(this.moonMesh);
     this.moonGroup.add(this.moonOrbitTilt);
@@ -827,8 +1247,31 @@ export class SunriseSpinController {
     this.applyPresetCamera(this.config.cameraPreset, true);
 
     window.addEventListener('resize', this.handleResize);
+    this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointermove', this.handlePointerMove);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    this.renderer.domElement.addEventListener('wheel', this.handleWheelZoom, { passive: false });
     this.lastTs = performance.now();
     this.tick();
+  }
+
+  public setHorizonPitch(pitchDeg: number): void {
+    this.horizonPitchDeg = Math.max(-14, Math.min(84, pitchDeg));
+  }
+
+  public focusCelestialBody(body: 'earth' | 'sun' | 'moon'): void {
+    this.focusBody = body;
+    this.cameraLockedToPreset = true;
+    if (body === 'sun') {
+      _tgtGoal.set(12.2, 0, 0);
+      _camGoal.set(10.6, 0.85, 3.15);
+    } else if (body === 'moon') {
+      this.moonMesh.getWorldPosition(_tmpV);
+      _tgtGoal.copy(_tmpV);
+      _camGoal.copy(_tmpV).add(new THREE.Vector3(0.75, 0.38, 1.15));
+    } else {
+      this.applyPresetCamera(this.config.cameraPreset, false);
+    }
   }
 
   public applyConfig(next: SunriseSpinConfig): void {
@@ -841,10 +1284,65 @@ export class SunriseSpinController {
     if (tiltChanged) this.syncAnalemmaGeometry();
     if (presetChanged) {
       this.lastPreset = next.cameraPreset;
+      this.focusBody = 'earth';
+      this.horizonFovDeg = 66;
+      this.horizonPitchDeg = 14;
       this.cameraLockedToPreset = true;
       this.applyPresetCamera(next.cameraPreset, false);
     }
   }
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    this.lastDragPos = { x: e.clientX, y: e.clientY };
+    if (this.config.cameraPreset === 'horizon-cam') {
+      this.isHorizonDragging = true;
+    }
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (!this.isHorizonDragging || this.config.cameraPreset !== 'horizon-cam') return;
+    const dx = e.clientX - this.lastDragPos.x;
+    const dy = e.clientY - this.lastDragPos.y;
+    this.lastDragPos = { x: e.clientX, y: e.clientY };
+    const nextAz = ((this.config.horizonAzimuthDeg - dx * 0.28) % 360 + 360) % 360;
+    this.config.horizonAzimuthDeg = nextAz;
+    this.config.horizonFollowSun = false;
+    this.horizonPitchDeg = Math.max(-14, Math.min(84, this.horizonPitchDeg + dy * 0.22));
+    this.onHorizonLook?.(nextAz);
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    this.isHorizonDragging = false;
+    if (Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y) > 5) return;
+    if (this.config.cameraPreset === 'horizon-cam') return;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    if (this.config.showMoon && this.raycaster.intersectObject(this.moonMesh, false).length > 0) {
+      this.focusCelestialBody('moon');
+      return;
+    }
+    if (this.raycaster.intersectObject(this.sunCoreMesh, false).length > 0) {
+      this.focusCelestialBody('sun');
+      return;
+    }
+    const earthHits = this.raycaster.intersectObject(this.earthMesh, false);
+    if (earthHits.length > 0 && this.onObserverPick) {
+      _tmpV.copy(earthHits[0].point);
+      this.earthSpinGroup.worldToLocal(_tmpV).normalize();
+      const latDeg = Math.asin(Math.max(-1, Math.min(1, _tmpV.y))) / DEG2RAD;
+      const lonDeg = Math.atan2(-_tmpV.z, _tmpV.x) / DEG2RAD;
+      this.onObserverPick(latDeg, lonDeg);
+    }
+  };
+
+  private handleWheelZoom = (e: WheelEvent): void => {
+    if (this.config.cameraPreset !== 'horizon-cam') return;
+    e.preventDefault();
+    this.horizonFovDeg = Math.max(16, Math.min(82, this.horizonFovDeg + e.deltaY * 0.035));
+  };
 
   private handleResize = (): void => {
     const w = this.container.clientWidth || window.innerWidth;
@@ -950,9 +1448,16 @@ export class SunriseSpinController {
   }
 
   private applyPresetCamera(preset: SunriseSpinCameraPreset, instant: boolean): void {
+    const isGroundEye = preset === 'horizon-cam';
+    this.controls.minDistance = isGroundEye ? 0.05 : 0.75;
+
     if (preset === 'parallel-rays') {
       _camGoal.set(1.3, 1.85, 8.2);
       _tgtGoal.set(0.3, 0, 0);
+    } else if (preset === 'gyro-horizon') {
+      // Sun stays stationary on +X while user sees observer + 23.44°-tilted ball & ellipse spinning on the tilted axis!
+      _camGoal.set(-2.9, 2.35, 6.4);
+      _tgtGoal.set(1.6, 0, 0);
     } else if (preset === 'spin-axis') {
       _camGoal.set(3.8, 4.1, 5.8);
       _tgtGoal.set(0, 0.1, 0);
@@ -1015,18 +1520,25 @@ export class SunriseSpinController {
     this.earthTiltGroup.rotation.z = tiltRad * Math.cos(orb.orbitAngleRad);
     this.earthTiltGroup.rotation.x = tiltRad * Math.sin(orb.orbitAngleRad);
     this.earthSpinGroup.rotation.y = -orb.subsolarLonDeg * DEG2RAD;
+    // Rotate distant celestial night-sky sphere relative to +X Sun as Earth completes its orbit!
+    this.celestialDomeGroup.rotation.y = -orb.orbitAngleRad;
     this.earthTiltGroup.updateMatrixWorld(true);
 
+    const isGroundEye = this.config.cameraPreset === 'horizon-cam';
+
     // Toggle all layers
-    this.raysGroup.visible = this.config.showRays;
+    this.raysGroup.visible = this.config.showRays && !isGroundEye;
     this.comparisonGroup.visible = this.config.showComparisonArcs;
     this.forcesGroup.visible = this.config.showForces;
     this.moonGroup.visible = this.config.showMoon;
     this.planetsGroup.visible = this.config.showPlanets;
-    this.northStarsGroup.visible = this.config.showPolarisNorth;
-    this.southStarsGroup.visible = this.config.showSouthStars;
-    this.hotspotGroup.visible = this.config.showSunHotspot;
-    this.analemmaGroup.visible = this.config.showAnalemma;
+    this.northStarsGroup.visible = this.config.showPolarisNorth && !isGroundEye;
+    this.southStarsGroup.visible = this.config.showSouthStars && !isGroundEye;
+    this.celestialNorthGroup.visible = this.config.showPolarisNorth;
+    this.celestialSouthGroup.visible = this.config.showSouthStars;
+    this.celestialEquatorGroup.visible = this.config.showPolarisNorth || this.config.showSouthStars;
+    this.hotspotGroup.visible = this.config.showSunHotspot && !isGroundEye;
+    this.analemmaGroup.visible = this.config.showAnalemma && !isGroundEye;
 
     // Pulse parallel rays
     if (this.config.showRays) {
@@ -1055,11 +1567,20 @@ export class SunriseSpinController {
       );
     }
 
+    // Slowly rotate Sun so active sunspots visibly drift across the solar disk
+    this.sunCoreMesh.rotation.y = Math.PI * 0.45 + this.simTime * 0.07;
+
     // Update Moon position from real lunar synodic phase (0 = New Moon toward +X Sun, PI = Full Moon toward -X)
     if (this.config.showMoon) {
       const ma = orb.moonPhaseRad;
-      this.moonMesh.position.set(Math.cos(ma) * 3.55, 0, Math.sin(ma) * 3.55);
-      this.moonMesh.rotation.y = -ma;
+      this.moonMesh.position.set(Math.cos(ma) * 3.65, 0, Math.sin(ma) * 3.65);
+      // Orient Moon near-side (Mare + Tycho ray crater) cleanly toward Earth/camera
+      this.moonMesh.rotation.y = Math.PI * 0.52 - ma;
+      if (this.focusBody === 'moon' && !this.userDragging && this.cameraLockedToPreset) {
+        this.moonMesh.getWorldPosition(_tmpV);
+        _tgtGoal.copy(_tmpV);
+        _camGoal.copy(_tmpV).add(new THREE.Vector3(0.75, 0.38, 1.15));
+      }
     }
 
     // Update Planets ("Wandering Stars") positions
@@ -1122,18 +1643,95 @@ export class SunriseSpinController {
       }
     }
 
-    // Smooth preset camera transitions
-    if (!this.userDragging && this.cameraLockedToPreset) {
-      if (this.config.cameraPreset === 'horizon-cam') {
-        _camGoal.copy(_obsWorld).addScaledVector(_obsUp, 1.15).add(new THREE.Vector3(0.45, 0.25, 1.15));
-        _tgtGoal.copy(_obsWorld);
-      }
-      const alpha = 1 - Math.exp(-4.8 * dt);
-      this.camera.position.lerp(_camGoal, alpha);
-      this.controls.target.lerp(_tgtGoal, alpha);
+    this.horizonDomeGroup.visible = isGroundEye;
+    this.obsMast.visible = !isGroundEye;
+    this.obsHead.visible = !isGroundEye;
+    this.sunRayFromObs.visible = !isGroundEye;
+    this.forcesGroup.visible = this.config.showForces && !isGroundEye;
+    // Show the 23.44°-tilted spin ellipse in gyro-horizon, spin-axis, and parallel-rays
+    this.eclipticRing.visible =
+      this.config.cameraPreset === 'gyro-horizon' ||
+      this.config.cameraPreset === 'spin-axis' ||
+      this.config.cameraPreset === 'parallel-rays';
+    this.controls.enabled = !isGroundEye;
+
+    // Modulate daytime vs twilight vs crisp night sky & star visibility in Horizon Eye
+    if (isGroundEye) {
+      const dayAmt = THREE.MathUtils.clamp((sunElevDeg + 5) / 17, 0, 1);
+      const twiAmt = Math.exp(-Math.pow((sunElevDeg + 1.5) / 5.5, 2));
+      this.workingBgColor.copy(this.nightSpaceColor).lerp(this.twilightSkyColor, twiAmt).lerp(this.daySkyColor, dayAmt);
+      (this.scene.background as THREE.Color).copy(this.workingBgColor);
+      const starVis = THREE.MathUtils.clamp(1.0 - (sunElevDeg + 2.5) / 11, 0.06, 1.0);
+      for (const sm of this.starPointMats) sm.opacity = starVis * 0.88;
+      for (const lm of this.constellationLineMats) lm.opacity = starVis * 0.68;
+    } else {
+      (this.scene.background as THREE.Color).copy(this.nightSpaceColor);
+      for (const sm of this.starPointMats) sm.opacity = 0.85;
+      for (const lm of this.constellationLineMats) lm.opacity = 0.62;
     }
 
-    this.controls.update();
+    // Keep far sun & sky crisp from surface eye height (with scroll-wheel zoom inside Horizon Eye!)
+    const targetFov = isGroundEye ? this.horizonFovDeg : 42;
+    const targetNear = isGroundEye ? 0.005 : 0.08;
+    if (Math.abs(this.camera.fov - targetFov) > 0.2 || Math.abs(this.camera.near - targetNear) > 0.005) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
+      this.camera.near = targetNear;
+      this.camera.updateProjectionMatrix();
+    }
+
+    if (isGroundEye) {
+      this.observerFrame.matrixWorld.extractBasis(_obsEast, _obsUp, _obsSouth);
+      _obsEast.normalize();
+      _obsUp.normalize();
+      _obsSouth.normalize();
+
+      // Express Sun direction in local East/Up/South observer coordinates for atmospheric horizon scatter
+      this.horizonSkyMat.uniforms.uSunLocal.value.set(
+        _sunDir.dot(_obsEast),
+        _sunDir.dot(_obsUp),
+        _sunDir.dot(_obsSouth)
+      );
+      this.horizonSkyMat.uniforms.uSunElevDeg.value = sunElevDeg;
+
+      let azRad = this.config.horizonAzimuthDeg * DEG2RAD;
+      if (this.config.horizonFollowSun) {
+        const sunE = _sunDir.dot(_obsEast);
+        const sunN = -_sunDir.dot(_obsSouth);
+        azRad = Math.atan2(sunE, sunN);
+        this.config.horizonAzimuthDeg = ((azRad / DEG2RAD) % 360 + 360) % 360;
+      }
+
+      const pitchRad = this.horizonPitchDeg * DEG2RAD;
+      const cosP = Math.cos(pitchRad);
+      const sinP = Math.sin(pitchRad);
+      const sinAz = Math.sin(azRad);
+      const cosAz = Math.cos(azRad);
+      _lookDir
+        .copy(_obsEast)
+        .multiplyScalar(sinAz * cosP)
+        .addScaledVector(_obsSouth, -cosAz * cosP)
+        .addScaledVector(_obsUp, sinP)
+        .normalize();
+
+      _camGoal.copy(_obsWorld).addScaledVector(_obsUp, 0.044);
+      _tgtGoal.copy(_camGoal).addScaledVector(_lookDir, 4.5);
+
+      const eyeAlpha = 1 - Math.exp(-14 * dt);
+      this.camera.position.lerp(_camGoal, eyeAlpha);
+      this.camera.up.lerp(_obsUp, 1 - Math.exp(-10 * dt)).normalize();
+      this.camera.lookAt(_tgtGoal);
+    } else {
+      if (this.camera.up.distanceTo(_eclipticUp) > 0.002) {
+        this.camera.up.lerp(_eclipticUp, 1 - Math.exp(-7 * dt)).normalize();
+      }
+      if (!this.userDragging && this.cameraLockedToPreset) {
+        const alpha = 1 - Math.exp(-4.8 * dt);
+        this.camera.position.lerp(_camGoal, alpha);
+        this.controls.target.lerp(_tgtGoal, alpha);
+      }
+      this.controls.update();
+    }
+
     this.renderer.render(this.scene, this.camera);
 
     if (now - this.lastTelTs > 110) {
@@ -1158,9 +1756,14 @@ export class SunriseSpinController {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
+    this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    this.renderer.domElement.removeEventListener('wheel', this.handleWheelZoom);
     this.dayTex.dispose();
     this.nightTex.dispose();
     this.moonTex.dispose();
+    this.moonBumpTex.dispose();
     this.sunTex.dispose();
     this.glowTex.dispose();
     this.summerWedgeMesh.geometry.dispose();

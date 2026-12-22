@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Compass,
   Flag,
+  Footprints,
   Globe2,
   Map,
   Orbit,
@@ -26,6 +27,7 @@ import { InspectorCard } from './components/InspectorCard';
 import { LiveCamGallery } from './components/LiveCamGallery';
 import { OrbitalLabView } from './components/OrbitalLabView';
 import { SphereCapView } from './components/SphereCapView';
+import { StationWalkView } from './components/StationWalkView';
 import { SteeringCircle } from './components/SteeringCircle';
 import { SunriseSpinView } from './components/SunriseSpinView';
 import { PLACE_LABELS, RESEARCH_STATIONS } from './data/antarcticaData';
@@ -56,6 +58,7 @@ import type {
   VehicleCameraMode,
   VehicleKind,
   VehicleTelemetry,
+  WalkStationId,
   WildlifeIncident,
 } from './types';
 
@@ -157,6 +160,8 @@ const INITIAL_SUNRISE_CONFIG: SunriseSpinConfig = {
   showClimateOverlay: false,
   personWeightKg: 80,
   cameraPreset: 'parallel-rays',
+  horizonAzimuthDeg: 90,
+  horizonFollowSun: true,
 };
 
 const INITIAL_GLASS_CONFIG: GlassGlobeConfig = {
@@ -198,6 +203,7 @@ export default function App() {
   const [orbitalConfig, setOrbitalConfig] = useState<OrbitalConfig>(INITIAL_ORBITAL_CONFIG);
   const [sunriseConfig, setSunriseConfig] = useState<SunriseSpinConfig>(INITIAL_SUNRISE_CONFIG);
   const [glassConfig, setGlassConfig] = useState<GlassGlobeConfig>(INITIAL_GLASS_CONFIG);
+  const [walkStationId, setWalkStationId] = useState<WalkStationId>('troll');
   const [storyOpen, setStoryOpen] = useState(false);
   const [liveCamsOpen, setLiveCamsOpen] = useState(false);
   const [wildlifeCitation, setWildlifeCitation] = useState<WildlifeIncident | null>(null);
@@ -232,6 +238,13 @@ export default function App() {
     pitchDeg: 0,
     rollDeg: 0,
     ambientTempC: -22,
+    windSpeedMs: 8.5,
+    windDirDeg: 140,
+    iceThicknessM: 1850,
+    solarElevDeg: 14.2,
+    nearestStationName: 'Union Glacier',
+    nearestStationDistKm: 0,
+    nearestStationBearingDeg: 0,
     nearestPenguinDistM: null,
     wildlifeHits: 0,
   });
@@ -543,6 +556,15 @@ export default function App() {
     setViewMode('atlas');
   }, [viewMode, globeConfig.dayOfYear, globeConfig.utcHour, orbitalConfig.dayOfYear, orbitalConfig.utcHour, sunriseConfig.dayOfYear, sunriseConfig.utcHour]);
 
+  const handleOpenStationWalk = useCallback((stationId?: WalkStationId) => {
+    if (stationId) {
+      setWalkStationId(stationId);
+    } else if (selectedFeature?.kind === 'station') {
+      setWalkStationId(selectedFeature.id);
+    }
+    setViewMode('station-walk');
+  }, [selectedFeature]);
+
   const handleToggleLayer = useCallback((key: keyof LayerVisibility) => {
     setConfig((prev) => ({
       ...prev,
@@ -675,6 +697,13 @@ export default function App() {
         <OrbitalLabView config={orbitalConfig} onUpdateConfig={handleUpdateOrbitalConfig} />
       ) : viewMode === 'sunrise' ? (
         <SunriseSpinView config={sunriseConfig} onUpdateConfig={handleUpdateSunriseConfig} />
+      ) : viewMode === 'station-walk' ? (
+        <StationWalkView
+          stationId={walkStationId}
+          onSelectStation={setWalkStationId}
+          weatherByStation={weatherByStation}
+          onContextLost={() => setContextLost(true)}
+        />
       ) : (
         <GlassGlobeView config={glassConfig} onUpdateConfig={handleUpdateGlassConfig} />
       )}
@@ -835,6 +864,18 @@ export default function App() {
             >
               <Sparkles className="w-3 h-3" />
               Glass Globe
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenStationWalk()}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                viewMode === 'station-walk'
+                  ? 'bg-amber-400 text-slate-950 font-semibold'
+                  : 'text-amber-200 hover:text-white'
+              }`}
+            >
+              <Footprints className="w-3 h-3" />
+              Station Walk
             </button>
           </div>
         </div>
@@ -1122,10 +1163,12 @@ export default function App() {
             selectedFeature={selectedFeature}
             probe={probe}
             weatherByStation={weatherByStation}
+            hideLegend={vehicle.active && vehicle.cameraMode === 'fpv'}
             onClearSelection={handleClearSelection}
             onFocusCoords={handleFocusCoords}
             onCloseupCoords={handleCloseupCoords}
             onEnterStationCam={handleEnterStationCam}
+            onEnterStationWalk={handleOpenStationWalk}
           />
 
           {!(vehicle.active && vehicle.cameraMode === 'fpv') && (

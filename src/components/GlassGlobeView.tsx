@@ -1,7 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Gauge, Globe, Orbit, Pause, Play, Sparkles, Sun, Tag } from 'lucide-react';
-import { ANGULAR_SPEED_INFO, COSMIC_SPEEDS, GLASS_RING_SPEEDS } from '../data/polarStories';
-import { GlassGlobeController } from '../scene/glassGlobeScene';
+import {
+  ANGULAR_SPEED_INFO,
+  COSMIC_SPEEDS,
+  GLASS_RING_SPEEDS,
+  getLatitudeRingSpeed,
+} from '../data/polarStories';
+import { GlassGlobeController, type GlassSpeedLabelPos } from '../scene/glassGlobeScene';
 import type { GlassGlobeConfig } from '../types';
 
 interface GlassGlobeViewProps {
@@ -27,27 +32,89 @@ function formatDayOfYear(doy: number): string {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
+const GLOBE_BADGE_SPECS: Array<{
+  id: GlassSpeedLabelPos['id'];
+  title: string;
+  detail: string;
+  borderClass: string;
+  titleClass: string;
+}> = (() => {
+  const eq = getLatitudeRingSpeed('Equator', 0);
+  const tr = getLatitudeRingSpeed('Tropics', 23.44);
+  const ac = getLatitudeRingSpeed('Antarctic Circle', -66.56);
+  return [
+    {
+      id: 'equator',
+      title: `EQUATOR (0°) · ${ANGULAR_SPEED_INFO.degPerHour}`,
+      detail: `${Math.round(eq.kmh).toLocaleString()} km/h (${Math.round(eq.mph).toLocaleString()} mph) · ${eq.kmPerSec.toFixed(3)} km/s (${eq.miPerSec.toFixed(3)} mi/s)`,
+      borderClass: 'border-amber-400/80',
+      titleClass: 'text-amber-300',
+    },
+    {
+      id: 'tropic',
+      title: `TROPIC OF CAPRICORN (23.4°S) · ${ANGULAR_SPEED_INFO.degPerMin}`,
+      detail: `${Math.round(tr.kmh).toLocaleString()} km/h (${Math.round(tr.mph).toLocaleString()} mph) · ${tr.kmPerMin.toFixed(1)} km/min`,
+      borderClass: 'border-orange-400/80',
+      titleClass: 'text-orange-300',
+    },
+    {
+      id: 'antarctic',
+      title: 'ANTARCTIC CIRCLE (66.6°S)',
+      detail: `${Math.round(ac.kmh).toLocaleString()} km/h (${Math.round(ac.mph).toLocaleString()} mph) · ${ac.kmPerSec.toFixed(3)} km/s`,
+      borderClass: 'border-sky-300/80',
+      titleClass: 'text-sky-300',
+    },
+    {
+      id: 'south-pole',
+      title: 'SOUTH POLE (90°S) · 0 km/h (0 mph)',
+      detail: `Spins in place: ${ANGULAR_SPEED_INFO.degPerHour} · ${ANGULAR_SPEED_INFO.degPerSec}`,
+      borderClass: 'border-pink-400/80',
+      titleClass: 'text-pink-300',
+    },
+  ];
+})();
+
 export function GlassGlobeView({ config, onUpdateConfig }: GlassGlobeViewProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<GlassGlobeController | null>(null);
+  const speedBadgeRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [panelOpen, setPanelOpen] = useState(true);
   const [liveDay, setLiveDay] = useState(config.dayOfYear);
   const [liveHour, setLiveHour] = useState(config.utcHour);
+
+  const handleSpeedLabelsProject = useCallback((labels: GlassSpeedLabelPos[]) => {
+    for (let i = 0; i < labels.length; i++) {
+      const l = labels[i];
+      const el = speedBadgeRefs.current[l.id];
+      if (!el) continue;
+      if (l.visible) {
+        el.style.opacity = '1';
+        el.style.transform = `translate3d(${l.x.toFixed(1)}px, ${l.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+      } else {
+        el.style.opacity = '0';
+      }
+    }
+  }, []);
 
   const initialConfigRef = useRef(config);
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
-    const ctrl = new GlassGlobeController(container, initialConfigRef.current, (doy, hour) => {
-      setLiveDay(doy);
-      setLiveHour(hour);
-    });
+    const ctrl = new GlassGlobeController(
+      container,
+      initialConfigRef.current,
+      (doy, hour) => {
+        setLiveDay(doy);
+        setLiveHour(hour);
+      },
+      handleSpeedLabelsProject
+    );
     controllerRef.current = ctrl;
     return () => {
       ctrl.dispose();
       controllerRef.current = null;
     };
-  }, []);
+  }, [handleSpeedLabelsProject]);
 
   useEffect(() => {
     setLiveDay(config.dayOfYear);
@@ -61,6 +128,27 @@ export function GlassGlobeView({ config, onUpdateConfig }: GlassGlobeViewProps) 
   return (
     <div className="relative w-full h-full bg-[#03060f] overflow-hidden">
       <div ref={mountRef} className="w-full h-full" />
+
+      {/* Crisp Vector-Sharp Projected Speed Callouts over the Glass Globe */}
+      <div className="fixed inset-0 z-10 pointer-events-none overflow-hidden">
+        {GLOBE_BADGE_SPECS.map((badge) => (
+          <div
+            key={badge.id}
+            ref={(el) => {
+              speedBadgeRefs.current[badge.id] = el;
+            }}
+            style={{ opacity: 0, willChange: 'transform, opacity' }}
+            className={`absolute top-0 left-0 bg-[#060c18]/92 border ${badge.borderClass} rounded-md px-2.5 py-1.5 shadow-xl text-center whitespace-nowrap font-mono tabular-nums`}
+          >
+            <div className={`text-[10.5px] font-semibold tracking-wide leading-tight ${badge.titleClass}`}>
+              {badge.title}
+            </div>
+            <div className="text-[10px] text-slate-100 leading-tight mt-0.5">
+              {badge.detail}
+            </div>
+          </div>
+        ))}
+      </div>
 
       {/* Top-Left Compact Cosmic Speed Summary Pill */}
       <div className="fixed top-[72px] left-5 z-20 pointer-events-none flex flex-col gap-1.5">

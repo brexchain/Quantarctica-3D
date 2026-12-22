@@ -26,13 +26,15 @@ export interface SunrisePresetLocation {
 }
 
 export const SUNRISE_LOCATIONS: SunrisePresetLocation[] = [
+  { id: 'south-pole', name: 'South Pole', shortName: '90°S Pole', region: 'Antarctica', lat: -89.8, lon: 0 },
   { id: 'union-glacier', name: 'Union Glacier Camp', shortName: 'Union Glacier', region: 'Antarctica', lat: -79.77, lon: -83.26 },
   { id: 'cape-town', name: 'Cape Town', shortName: 'Cape Town', region: 'South Africa', lat: -33.92, lon: 18.42 },
   { id: 'sydney', name: 'Sydney', shortName: 'Sydney', region: 'Australia', lat: -33.87, lon: 151.21 },
-  { id: 'equator', name: 'Quito / Equator', shortName: 'Equator', region: '0° Latitude', lat: 0.0, lon: -78.47 },
+  { id: 'equator', name: 'Quito / Equator (0°)', shortName: 'Equator 0°', region: '0° Latitude', lat: 0.0, lon: -78.47 },
   { id: 'new-york', name: 'New York', shortName: 'New York', region: 'North America', lat: 40.71, lon: -74.01 },
   { id: 'munich', name: 'Munich', shortName: 'Munich', region: 'Central Europe', lat: 48.14, lon: 11.58 },
   { id: 'tromso', name: 'Tromsø', shortName: 'Tromsø', region: 'Arctic Norway', lat: 69.65, lon: 18.96 },
+  { id: 'north-pole', name: 'North Pole', shortName: '90°N Pole', region: 'Arctic Ocean', lat: 89.8, lon: 0 },
 ];
 
 export interface SunEventStats {

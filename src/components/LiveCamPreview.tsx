@@ -158,18 +158,21 @@ function drawStationSilhouette(
 export function LiveCamPreview({ station, cam, weather, compact = false }: LiveCamPreviewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [embedMode, setEmbedMode] = useState(false);
+  const [liveImgFailed, setLiveImgFailed] = useState(false);
 
   const solarDeg = getSolarElevationDeg(station.lat, station.lon);
   const tempC = weather?.temperatureC ?? -24;
   const windMs = weather?.windSpeedMs ?? 7.2;
   const cloudPct = weather?.cloudCoverPct ?? 42;
+  const showLivePhoto = Boolean(cam.liveImageUrl) && !embedMode && !liveImgFailed;
 
   useEffect(() => {
     setEmbedMode(false);
+    setLiveImgFailed(false);
   }, [station.id]);
 
   useEffect(() => {
-    if (embedMode) return;
+    if (embedMode || showLivePhoto) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -303,7 +306,7 @@ export function LiveCamPreview({ station, cam, weather, compact = false }: LiveC
 
     render();
     return () => cancelAnimationFrame(raf);
-  }, [embedMode, station.shortName, cam.sceneKind, solarDeg, tempC, windMs, cloudPct]);
+  }, [embedMode, showLivePhoto, station.shortName, cam.sceneKind, solarDeg, tempC, windMs, cloudPct]);
 
   return (
     <div className="rounded-md overflow-hidden border border-slate-700/80 bg-[#050b16]">
@@ -316,6 +319,20 @@ export function LiveCamPreview({ station, cam, weather, compact = false }: LiveC
             referrerPolicy="no-referrer"
             className="w-full h-full border-0 bg-slate-950"
           />
+        ) : showLivePhoto ? (
+          <>
+            <img
+              src={cam.liveImageUrl}
+              alt={`${station.name} Live Camera`}
+              referrerPolicy="no-referrer"
+              onError={() => setLiveImgFailed(true)}
+              className="w-full h-full object-cover block"
+            />
+            <div className="absolute top-1 left-1.5 right-1.5 flex items-center justify-between text-[9px] font-mono bg-black/65 px-1.5 py-0.5 rounded text-emerald-300">
+              <span>● LIVE SNAPSHOT</span>
+              <span className="text-slate-200">{station.shortName.toUpperCase()}</span>
+            </div>
+          </>
         ) : (
           <canvas
             ref={canvasRef}
@@ -354,26 +371,30 @@ export function LiveCamPreview({ station, cam, weather, compact = false }: LiveC
           </p>
         )}
 
-        {/* Prominent clickable raw official source link */}
-        <div className="flex flex-col gap-0.5 pt-0.5 border-t border-slate-800/80">
+        {/* Exact direct official site address */}
+        <div className="flex flex-col gap-1 pt-1 border-t border-slate-800/80">
           <a
             href={cam.officialUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center justify-between gap-1.5 px-1.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 text-[9.5px] font-mono transition-colors"
+            title={cam.officialUrl}
+            className="inline-flex items-start justify-between gap-1.5 px-1.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 text-[9px] font-mono transition-colors"
           >
-            <span className="truncate">Official Cam: {cam.officialUrl.replace(/^https?:\/\/(www\.)?/, '')}</span>
-            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+            <span className="break-all leading-tight">{cam.officialUrl}</span>
+            <ExternalLink className="w-2.5 h-2.5 shrink-0 mt-0.5" />
           </a>
           {cam.secondaryUrl && (
             <a
               href={cam.secondaryUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-[8.5px] font-mono text-slate-400 hover:text-sky-300 inline-flex items-center gap-1 truncate px-0.5"
+              title={cam.secondaryUrl}
+              className="text-[8.5px] font-mono text-slate-400 hover:text-sky-300 inline-flex items-start gap-1 px-0.5"
             >
-              <span>{cam.secondaryLabel || 'Alternate Feed'}: {cam.secondaryUrl.replace(/^https?:\/\/(www\.)?/, '')}</span>
-              <ExternalLink className="w-2 h-2 shrink-0" />
+              <span className="break-all leading-tight">
+                {cam.secondaryLabel || 'Alternate'}: {cam.secondaryUrl}
+              </span>
+              <ExternalLink className="w-2 h-2 shrink-0 mt-0.5" />
             </a>
           )}
         </div>

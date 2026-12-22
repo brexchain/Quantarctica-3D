@@ -1,4 +1,4 @@
-import { Eye, Video, X } from 'lucide-react';
+import { ExternalLink, Eye, Footprints, Video, X } from 'lucide-react';
 import {
   ICEBERGS,
   ICE_CORE_SITES,
@@ -7,13 +7,20 @@ import {
   WILDLIFE_SITES,
 } from '../data/antarcticaData';
 import { formatLatLon } from '../data/polarMath';
-import { LIVE_CAM_STATION_IDS, PENGUIN_SPECIES, STATION_WEBCAMS } from '../data/polarStories';
+import {
+  getExactPlaceSiteUrl,
+  LIVE_CAM_STATION_IDS,
+  PENGUIN_SPECIES,
+  STATION_WEBCAMS,
+} from '../data/polarStories';
+import { isWalkStationId } from '../data/stationWalkData';
 import { describeWeatherCode, getSolarElevationDeg } from '../services/weatherService';
 import type {
   BaseMapMode,
   ProbeReading,
   SelectedFeature,
   StationWeather,
+  WalkStationId,
 } from '../types';
 import { LiveCamPreview } from './LiveCamPreview';
 import { StationMeteorogram } from './ScientificCharts';
@@ -23,10 +30,12 @@ interface InspectorCardProps {
   selectedFeature: SelectedFeature | null;
   probe: ProbeReading | null;
   weatherByStation: Record<string, StationWeather>;
+  hideLegend?: boolean;
   onClearSelection: () => void;
   onFocusCoords: (lat: number, lon: number) => void;
   onCloseupCoords?: (lat: number, lon: number) => void;
   onEnterStationCam: (stationId: string) => void;
+  onEnterStationWalk?: (stationId: WalkStationId) => void;
 }
 
 const SCALE_LEGEND: Record<
@@ -80,10 +89,12 @@ export function InspectorCard({
   selectedFeature,
   probe,
   weatherByStation,
+  hideLegend = false,
   onClearSelection,
   onFocusCoords,
   onCloseupCoords,
   onEnterStationCam,
+  onEnterStationWalk,
 }: InspectorCardProps) {
   const legend = SCALE_LEGEND[baseMode];
 
@@ -141,11 +152,24 @@ export function InspectorCard({
             {formatLatLon(st.lat, st.lon)} · Sun {solarDeg >= 0 ? `+${solarDeg.toFixed(1)}°` : `${solarDeg.toFixed(1)}°`}
           </p>
 
-          {cam && (
+          {cam ? (
             <div className="mt-2.5">
               <LiveCamPreview station={st} cam={cam} weather={wx} />
             </div>
-          )}
+          ) : (() => {
+            const site = getExactPlaceSiteUrl('station', st.id, st.name);
+            return (
+              <a
+                href={site.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-2 inline-flex items-start justify-between gap-1.5 w-full px-2 py-1.5 rounded bg-sky-500/12 hover:bg-sky-500/22 border border-sky-400/35 text-sky-200 text-[9px] font-mono transition-colors"
+              >
+                <span className="break-all leading-tight">{site.url}</span>
+                <ExternalLink className="w-2.5 h-2.5 shrink-0 mt-0.5" />
+              </a>
+            );
+          })()}
 
           {wx && (
             <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 mt-2.5 pt-2.5 border-t border-slate-800 font-mono tabular-nums">
@@ -199,6 +223,16 @@ export function InspectorCard({
               <Eye className="w-3 h-3" />
               Ground view
             </button>
+            {isWalkStationId(st.id) && onEnterStationWalk && (
+              <button
+                type="button"
+                onClick={() => onEnterStationWalk(st.id as WalkStationId)}
+                className="col-span-2 flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-semibold bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border border-amber-400/50 rounded transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Footprints className="w-3.5 h-3.5" />
+                Walk 2m Station Grounds (1:1)
+              </button>
+            )}
           </div>
         </div>
       );
@@ -243,6 +277,17 @@ export function InspectorCard({
           <p className="text-[11px] text-slate-300 leading-relaxed mt-2.5 pt-2 border-t border-slate-800/80">
             {lk.notes}
           </p>
+          <a
+            href={getExactPlaceSiteUrl('lake', lk.id, lk.name).url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-2 inline-flex items-start justify-between gap-1.5 w-full px-2 py-1 rounded bg-sky-500/12 hover:bg-sky-500/22 border border-sky-400/35 text-sky-200 text-[9px] font-mono transition-colors"
+          >
+            <span className="break-all leading-tight">
+              {getExactPlaceSiteUrl('lake', lk.id, lk.name).url}
+            </span>
+            <ExternalLink className="w-2.5 h-2.5 shrink-0 mt-0.5" />
+          </a>
         </div>
       );
     }
@@ -272,6 +317,17 @@ export function InspectorCard({
           <p className="text-[11px] text-slate-300 leading-relaxed mt-2.5 pt-2 border-t border-slate-800/80">
             {b.notes}
           </p>
+          <a
+            href={getExactPlaceSiteUrl('iceberg', b.id, b.name).url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-2 inline-flex items-start justify-between gap-1.5 w-full px-2 py-1 rounded bg-cyan-500/12 hover:bg-cyan-500/22 border border-cyan-400/35 text-cyan-200 text-[9px] font-mono transition-colors"
+          >
+            <span className="break-all leading-tight">
+              {getExactPlaceSiteUrl('iceberg', b.id, b.name).url}
+            </span>
+            <ExternalLink className="w-2.5 h-2.5 shrink-0 mt-0.5" />
+          </a>
         </div>
       );
     }
@@ -307,6 +363,17 @@ export function InspectorCard({
           </p>
           <p className="text-xs font-medium text-slate-100 mt-2">{w.species}</p>
           <p className="text-[11px] text-slate-400 mt-1">{w.populationNote}</p>
+          <a
+            href={getExactPlaceSiteUrl('wildlife', w.id, w.name).url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-2 inline-flex items-start justify-between gap-1.5 w-full px-2 py-1 rounded bg-emerald-500/12 hover:bg-emerald-500/22 border border-emerald-400/35 text-emerald-200 text-[9px] font-mono transition-colors"
+          >
+            <span className="break-all leading-tight">
+              {getExactPlaceSiteUrl('wildlife', w.id, w.name).url}
+            </span>
+            <ExternalLink className="w-2.5 h-2.5 shrink-0 mt-0.5" />
+          </a>
 
           {onCloseupCoords && (
             <button
@@ -383,26 +450,39 @@ export function InspectorCard({
         <p className="text-[11px] text-slate-300 leading-relaxed mt-2.5 pt-2 border-t border-slate-800/80">
           {core.notes}
         </p>
+        <a
+          href={getExactPlaceSiteUrl('core', core.id, core.name).url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-2 inline-flex items-start justify-between gap-1.5 w-full px-2 py-1 rounded bg-purple-500/12 hover:bg-purple-500/22 border border-purple-400/35 text-purple-200 text-[9px] font-mono transition-colors"
+        >
+          <span className="break-all leading-tight">
+            {getExactPlaceSiteUrl('core', core.id, core.name).url}
+          </span>
+          <ExternalLink className="w-2.5 h-2.5 shrink-0 mt-0.5" />
+        </a>
       </div>
     );
   };
 
   return (
     <>
-      <div className="fixed bottom-3 right-4 z-20 pointer-events-auto bg-[#09101e]/92 border border-slate-700/60 rounded px-2 py-1.5 w-[152px]">
-        <div className="text-[9px] font-medium text-slate-300 leading-none mb-1 truncate">
-          {legend.title}
+      {!hideLegend && (
+        <div className="fixed bottom-3 right-4 z-20 pointer-events-auto bg-[#09101e]/92 border border-slate-700/60 rounded px-2 py-1.5 w-[152px]">
+          <div className="text-[9px] font-medium text-slate-300 leading-none mb-1 truncate">
+            {legend.title}
+          </div>
+          <div
+            className="h-1.5 w-full rounded-sm border border-white/10"
+            style={{ background: legend.gradient }}
+          />
+          <div className="flex items-center justify-between text-[8px] font-mono tabular-nums text-slate-400 mt-0.5 leading-none">
+            <span>{legend.min}</span>
+            <span>{legend.mid}</span>
+            <span>{legend.max}</span>
+          </div>
         </div>
-        <div
-          className="h-1.5 w-full rounded-sm border border-white/10"
-          style={{ background: legend.gradient }}
-        />
-        <div className="flex items-center justify-between text-[8px] font-mono tabular-nums text-slate-400 mt-0.5 leading-none">
-          <span>{legend.min}</span>
-          <span>{legend.mid}</span>
-          <span>{legend.max}</span>
-        </div>
-      </div>
+      )}
 
       <div className="fixed top-4 right-4 z-20 flex flex-col items-end gap-2 pointer-events-auto">
         {selectedFeature && renderSelected()}

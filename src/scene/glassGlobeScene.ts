@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { computeOrbitalState } from '../data/astronomy';
 import { ANTARCTICA_COAST_LATLON } from '../data/antarcticaData';
-import { ANGULAR_SPEED_INFO, getLatitudeRingSpeed } from '../data/polarStories';
 import { createCoronaGlowTexture, createSunTexture } from './earthTextures';
 import type { GlassGlobeConfig } from '../types';
 
@@ -56,50 +55,34 @@ function createLatCircle(
   return new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity }));
 }
 
-function makeBadgeSprite(line1: string, line2: string, accent: string, scaleW = 2.35): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 112;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = 'rgba(6, 12, 24, 0.84)';
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.roundRect(6, 8, 500, 96, 14);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = accent;
-  ctx.font = 'bold 27px ui-monospace, SFMono-Regular, monospace';
-  ctx.fillText(line1, 256, 39);
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = '22px ui-monospace, SFMono-Regular, monospace';
-  ctx.fillText(line2, 256, 75);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(scaleW, scaleW * (112 / 512), 1);
-  return sprite;
+export interface GlassSpeedLabelPos {
+  id: 'equator' | 'tropic' | 'antarctic' | 'south-pole';
+  x: number;
+  y: number;
+  visible: boolean;
 }
 
 function makeStarLabel(text: string, color: string, scale = 0.24): THREE.Sprite {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 56;
+  const tmpCtx = canvas.getContext('2d')!;
+  const font = 'bold 34px "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace';
+  tmpCtx.font = font;
+  const textW = Math.ceil(tmpCtx.measureText(text).width);
+  canvas.width = Math.max(192, textW + 40);
+  canvas.height = 68;
   const ctx = canvas.getContext('2d')!;
-  ctx.font = 'bold 28px ui-monospace, SFMono-Regular, monospace';
+  ctx.font = font;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = color;
-  ctx.fillText(text, 128, 28);
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
-  s.scale.set(scale * 4.5, scale, 1);
+  s.scale.set(scale * (canvas.width / canvas.height), scale, 1);
   return s;
 }
 
@@ -392,9 +375,15 @@ export class GlassGlobeController {
   private readonly vortexEarth: THREE.Group;
   private readonly vortexTrail: THREE.Line;
   private readonly nightCapMesh: THREE.Mesh;
+  private readonly speedAnchors: Array<{
+    id: GlassSpeedLabelPos['id'];
+    node: THREE.Mesh;
+  }> = [];
 
   private config: GlassGlobeConfig;
   private readonly onClockAdvance: (day: number, hour: number) => void;
+  private readonly onSpeedLabelsProject?: (labels: GlassSpeedLabelPos[]) => void;
+  private readonly _projVec = new THREE.Vector3();
   private rafId = 0;
   private disposed = false;
   private lastTs = 0;
@@ -407,7 +396,8 @@ export class GlassGlobeController {
   constructor(
     container: HTMLElement,
     initialConfig: GlassGlobeConfig,
-    onClockAdvance: (day: number, hour: number) => void
+    onClockAdvance: (day: number, hour: number) => void,
+    onSpeedLabelsProject?: (labels: GlassSpeedLabelPos[]) => void
   ) {
     this.container = container;
     this.config = { ...initialConfig };
@@ -415,6 +405,7 @@ export class GlassGlobeController {
     this.lastHour = initialConfig.utcHour;
     this.lastMode = initialConfig.mode;
     this.onClockAdvance = onClockAdvance;
+    this.onSpeedLabelsProject = onSpeedLabelsProject;
 
     const w = container.clientWidth || window.innerWidth;
     const h = Math.max(1, container.clientHeight || window.innerHeight);
@@ -555,47 +546,25 @@ export class GlassGlobeController {
     this.spinGroup.add(createLatCircle(66.56, EARTH_R + 0.018, 0x38bdf8, true, 0.65)); // Arctic Circle
     this.spinGroup.add(createLatCircle(-66.56, EARTH_R + 0.02, 0x7dd3fc, true, 0.92)); // Antarctic Circle
 
-    // Floating 3D Speed Labels directly attached to Equator, Tropics, Antarctic Circle & South Pole!
+    // Well-spaced ring anchor pins for crisp screen-projected speed callouts
     this.speedLabelsGroup = new THREE.Group();
-    const eq = getLatitudeRingSpeed('Equator', 0);
-    const tr = getLatitudeRingSpeed('Tropics', 23.44);
-    const ac = getLatitudeRingSpeed('Antarctic Circle', -66.56);
-
-    const eqLbl = makeBadgeSprite(
-      `EQUATOR (0°) · ${ANGULAR_SPEED_INFO.degPerHour}`,
-      `${Math.round(eq.kmh).toLocaleString()} km/h (${Math.round(eq.mph).toLocaleString()} mph) · ${eq.kmPerSec.toFixed(3)} km/s (${eq.miPerSec.toFixed(3)} mi/s)`,
-      '#fbbf24',
-      2.65
-    );
-    eqLbl.position.set(0, 0.05, EARTH_R + 0.52);
-    this.speedLabelsGroup.add(eqLbl);
-
-    const trLbl = makeBadgeSprite(
-      `TROPIC OF CAPRICORN (23.4°S) · ${ANGULAR_SPEED_INFO.degPerMin}`,
-      `${Math.round(tr.kmh).toLocaleString()} km/h (${Math.round(tr.mph).toLocaleString()} mph) · ${tr.kmPerMin.toFixed(1)} km/min`,
-      '#fb923c',
-      2.45
-    );
-    trLbl.position.copy(latLonToSphere(-23.44, -70, EARTH_R + 0.48));
-    this.speedLabelsGroup.add(trLbl);
-
-    const acLbl = makeBadgeSprite(
-      `ANTARCTIC CIRCLE (66.6°S)`,
-      `${Math.round(ac.kmh).toLocaleString()} km/h (${Math.round(ac.mph).toLocaleString()} mph) · ${ac.kmPerSec.toFixed(3)} km/s`,
-      '#7dd3fc',
-      2.25
-    );
-    acLbl.position.copy(latLonToSphere(-66.56, -45, EARTH_R + 0.55));
-    this.speedLabelsGroup.add(acLbl);
-
-    const spLbl = makeBadgeSprite(
-      `SOUTH POLE (90°S) · 0 km/h (0 mph)`,
-      `Spins in place: ${ANGULAR_SPEED_INFO.degPerHour} · ${ANGULAR_SPEED_INFO.degPerSec}`,
-      '#f472b6',
-      2.2
-    );
-    spLbl.position.set(0, -EARTH_R - 0.65, 0);
-    this.speedLabelsGroup.add(spLbl);
+    const anchors: Array<{
+      id: GlassSpeedLabelPos['id'];
+      color: number;
+      pos: THREE.Vector3;
+    }> = [
+      { id: 'equator', color: 0xfbbf24, pos: latLonToSphere(0, -118, EARTH_R + 0.03) },
+      { id: 'tropic', color: 0xfb923c, pos: latLonToSphere(-23.44, -22, EARTH_R + 0.03) },
+      { id: 'antarctic', color: 0x7dd3fc, pos: latLonToSphere(-66.56, -72, EARTH_R + 0.04) },
+      { id: 'south-pole', color: 0xf472b6, pos: new THREE.Vector3(0, -EARTH_R - 0.24, 0) },
+    ];
+    const dotGeo = new THREE.SphereGeometry(0.055, 12, 12);
+    for (const a of anchors) {
+      const m = new THREE.Mesh(dotGeo, new THREE.MeshBasicMaterial({ color: a.color }));
+      m.position.copy(a.pos);
+      this.speedLabelsGroup.add(m);
+      this.speedAnchors.push({ id: a.id, node: m });
+    }
 
     this.tiltGroup.add(this.speedLabelsGroup);
 
@@ -680,6 +649,37 @@ export class GlassGlobeController {
 
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
+
+    if (this.onSpeedLabelsProject) {
+      const show = !isVortex && this.config.showSpeedLabels;
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      const maxX = Math.max(220, w - 495);
+      const minY = 148;
+      const maxY = Math.max(minY + 60, h - 98);
+      const projected: GlassSpeedLabelPos[] = this.speedAnchors.map((a) => {
+        if (!show) return { id: a.id, x: 0, y: 0, visible: false };
+        a.node.getWorldPosition(this._projVec);
+        this._projVec.project(this.camera);
+        const visible = this._projVec.z >= -1 && this._projVec.z <= 1;
+        const rawX = (this._projVec.x * 0.5 + 0.5) * w;
+        const rawY = (-this._projVec.y * 0.5 + 0.5) * h;
+        const clampedX = Math.max(195, Math.min(maxX, rawX));
+        const clampedY = Math.max(minY, Math.min(maxY, rawY));
+        return { id: a.id, x: clampedX, y: clampedY, visible };
+      });
+      // Prevent vertical overlap between neighboring projected speed cards
+      const vis = projected.filter((p) => p.visible).sort((a, b) => a.y - b.y);
+      for (let i = 1; i < vis.length; i++) {
+        const prev = vis[i - 1];
+        const curr = vis[i];
+        if (Math.abs(curr.x - prev.x) < 310 && curr.y - prev.y < 54) {
+          curr.y = Math.min(maxY, prev.y + 54);
+        }
+      }
+      this.onSpeedLabelsProject(projected);
+    }
+
     this.rafId = requestAnimationFrame(this.tick);
   };
 

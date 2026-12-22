@@ -33,6 +33,7 @@ interface OrbitalLabViewProps {
 
 const CAMERA_BTNS: Array<{ id: OrbitalCameraPreset; label: string }> = [
   { id: 'overview', label: 'Orbit Overview' },
+  { id: 'spacetime-well', label: 'Spacetime & Lensing' },
   { id: 'earth-closeup', label: 'Earth Close-Up' },
   { id: 'south-pole', label: 'South Pole' },
   { id: 'north-pole', label: 'North Pole' },
@@ -366,13 +367,11 @@ export function OrbitalLabView({ config, onUpdateConfig }: OrbitalLabViewProps) 
                   </h3>
                   <p className="text-[11px]">
                     The Sun holds <span className="font-mono text-amber-200">99.86%</span> of the
-                    Solar System’s mass, curving spacetime into a deep gravitational well that Earth
-                    follows along its elliptical path. At the same time, the Sun orbits the Milky Way
-                    at <span className="font-mono text-sky-300">~230 km/s</span> (~828,000 km/h), so
-                    viewed from outside the galaxy Earth traces a{' '}
-                    <strong className="text-slate-100">3D helical spiral</strong> moving with the
-                    Sun. Toggle <strong className="text-amber-200">Spacetime Well</strong> and{' '}
-                    <strong className="text-sky-200">Helix Motion</strong> below!
+                    Solar System’s mass, carving a deep gravitational funnel both below and above
+                    the ecliptic. Earth rides inside the Sun’s already-bent spacetime slope with a
+                    small local pocket, while the spinning Sun corkscrews downward through spacetime
+                    (<span className="font-mono text-sky-300">~230 km/s</span>). Drag freely in any
+                    direction—including upside-down!
                   </p>
                 </div>
               </>
@@ -540,7 +539,13 @@ export function OrbitalLabView({ config, onUpdateConfig }: OrbitalLabViewProps) 
                 <button
                   key={b.id}
                   type="button"
-                  onClick={() => onUpdateConfig({ cameraPreset: b.id })}
+                  onClick={() =>
+                    onUpdateConfig(
+                      b.id === 'spacetime-well'
+                        ? { cameraPreset: b.id, showSpacetimeWell: true }
+                        : { cameraPreset: b.id }
+                    )
+                  }
                   className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
                     config.cameraPreset === b.id
                       ? 'bg-sky-400 text-slate-950'
@@ -552,6 +557,14 @@ export function OrbitalLabView({ config, onUpdateConfig }: OrbitalLabViewProps) 
               ))}
             </div>
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.flipUpsideDown()}
+                title="Invert view upside-down (or drag freely 360°)"
+                className="px-2 py-1 rounded text-[11px] font-mono bg-slate-800/80 text-sky-200 hover:text-white cursor-pointer whitespace-nowrap"
+              >
+                Flip 180°
+              </button>
               <button
                 type="button"
                 onClick={() => onUpdateConfig({ speedMode: config.speedMode === 'day' ? 'year' : 'day' })}
@@ -705,7 +718,7 @@ export function OrbitalLabView({ config, onUpdateConfig }: OrbitalLabViewProps) 
                     : 'bg-transparent border-slate-800 text-slate-500'
                 }`}
               >
-                Spacetime Well
+                3D Spacetime &amp; Lensing
               </button>
               <button
                 type="button"
