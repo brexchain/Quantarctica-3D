@@ -363,15 +363,15 @@ export function OrbitalLabView({ config, onUpdateConfig }: OrbitalLabViewProps) 
 
                 <div className="pt-2 border-t border-slate-800">
                   <h3 className="text-xs font-semibold text-slate-100 mb-1">
-                    5. Spacetime Well & “Chasing the Sun”
+                    5. True Scale, Spacetime Web & Gravity Ripping
                   </h3>
                   <p className="text-[11px]">
-                    The Sun holds <span className="font-mono text-amber-200">99.86%</span> of the
-                    Solar System’s mass, carving a deep gravitational funnel both below and above
-                    the ecliptic. Earth rides inside the Sun’s already-bent spacetime slope with a
-                    small local pocket, while the spinning Sun corkscrews downward through spacetime
-                    (<span className="font-mono text-sky-300">~230 km/s</span>). Drag freely in any
-                    direction—including upside-down!
+                    Earth is <span className="font-mono text-amber-200">109×</span> narrower across,
+                    <span className="font-mono text-amber-200"> ~1.3 million×</span> smaller in volume,
+                    and <span className="font-mono text-amber-200">333,000×</span> lighter than the Sun
+                    (which holds 99.86% of Solar System mass). The 5-layer 3D spacetime web stays dark
+                    slate in calm space and flares molten gold inside the Sun’s corkscrew vortex and
+                    electric cyan where Earth’s gravity rips a local wake—drag freely upside-down too.
                   </p>
                 </div>
               </>

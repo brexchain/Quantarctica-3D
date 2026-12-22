@@ -139,16 +139,32 @@ export interface WalkTelemetry {
 
 export type GlobeViewLevel = 'overview' | 'alt-50km' | 'alt-10km' | 'npc-ground';
 
+export type GlassGlobeCameraPreset =
+  | 'vortex-overview'
+  | 'npc-antarctica'
+  | 'npc-equator'
+  | 'npc-cancer'
+  | 'npc-capricorn'
+  | 'globe-overview';
+
 export interface GlassGlobeConfig {
   dayOfYear: number;
   utcHour: number;
   mode: 'terminator' | 'vortex';
+  cameraPreset: GlassGlobeCameraPreset;
+  vortexLookTarget: 'sun' | 'vortex';
   isPlaying: boolean;
   speedScale: number;
   axialTiltDeg: number;
   showConstellations: boolean;
   showSpeedLabels: boolean;
   showSunRays: boolean;
+  showEquator: boolean;
+  showTropics: boolean;
+  showPolarCircles: boolean;
+  showEquinoxPlane: boolean;
+  showVortexFunnel: boolean;
+  showVortexHelix: boolean;
 }
 
 export type SunriseSpinCameraPreset =
@@ -297,6 +313,8 @@ export interface LayerVisibility {
   contours: boolean;
   graticule: boolean;
   labels: boolean;
+  stationLabels: boolean;
+  wireframe: boolean;
   traverses: boolean;
   tectonics: boolean;
   icebergs: boolean;

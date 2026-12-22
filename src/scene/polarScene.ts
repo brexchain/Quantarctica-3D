@@ -92,7 +92,7 @@ const CAMERA_PRESETS: Record<
   CameraPreset,
   { pos: [number, number, number]; target: [number, number, number] }
 > = {
-  oblique: { pos: [0, 15.8, 21.8], target: [0, 0.1, -0.6] },
+  oblique: { pos: [-9.8, 3.85, -3.5], target: [0.3, 0.55, 0.1] },
   'top-down': { pos: [0, 31.5, 0.8], target: [0, 0, -1.8] },
   peninsula: { pos: [-10.5, 6.2, 3.8], target: [-3.9, 0.35, -1.7] },
   'east-dome': { pos: [10.4, 7.2, 7.8], target: [2.2, 0.65, -0.2] },
@@ -120,14 +120,18 @@ export class PolarSceneController {
   private readonly bedrockGeo: THREE.BufferGeometry;
   private readonly iceGeo: THREE.BufferGeometry;
   private readonly bedrockMat: THREE.MeshStandardMaterial;
+  private readonly bedrockWireMat: THREE.MeshBasicMaterial;
   private readonly iceMat: THREE.MeshStandardMaterial;
+  private readonly iceWireMat: THREE.MeshBasicMaterial;
   private readonly seaIceMat: THREE.MeshStandardMaterial;
   private readonly oceanMat: THREE.MeshPhysicalMaterial;
   private readonly cloudMat: THREE.MeshBasicMaterial;
   private readonly auroraMat: THREE.ShaderMaterial;
 
   private readonly bedrockGroup: THREE.Group;
+  private readonly bedrockWireMesh: THREE.Mesh;
   private readonly iceGroup: THREE.Group;
+  private readonly iceWireMesh: THREE.Mesh;
   private readonly oceanMesh: THREE.Mesh;
   private readonly seaIceMesh: THREE.Mesh;
   private readonly graticuleGroup: THREE.Group;
@@ -158,7 +162,7 @@ export class PolarSceneController {
   private readonly vehicleWake: VehicleWakeSystem;
   private vehicleActive = false;
   private vehicleKind: VehicleKind = 'snowcat';
-  private vehicleCamMode: VehicleCameraMode = 'chase';
+  private vehicleCamMode: VehicleCameraMode = 'fpv';
   private vehicleX = 0;
   private vehicleZ = 0;
   private vehicleYaw = 0;
@@ -380,6 +384,21 @@ export class PolarSceneController {
     const bedrockMesh = new THREE.Mesh(this.bedrockGeo, this.bedrockMat);
     bedrockMesh.receiveShadow = true;
     this.bedrockGroup.add(bedrockMesh);
+
+    this.bedrockWireMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.bedrockWireMesh = new THREE.Mesh(this.bedrockGeo, this.bedrockWireMat);
+    this.bedrockWireMesh.visible = false;
+    this.bedrockWireMesh.name = 'bedrock-wireframe';
+    this.bedrockGroup.add(this.bedrockWireMesh);
     this.scene.add(this.bedrockGroup);
 
     // Layer 2: Translucent Ocean surface
@@ -416,6 +435,21 @@ export class PolarSceneController {
     iceMesh.receiveShadow = true;
     iceMesh.name = 'ice-sheet-mesh';
     this.iceGroup.add(iceMesh);
+
+    this.iceWireMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.iceWireMesh = new THREE.Mesh(this.iceGeo, this.iceWireMat);
+    this.iceWireMesh.visible = false;
+    this.iceWireMesh.name = 'ice-sheet-wireframe';
+    this.iceGroup.add(this.iceWireMesh);
     this.scene.add(this.iceGroup);
 
     // Layer 4: Seasonal Sea Ice Extent
@@ -678,7 +712,8 @@ export class PolarSceneController {
 
     this.windSystem.object.visible = next.layers.winds;
     this.cloudMesh.visible = next.layers.clouds;
-    this.cloudMat.opacity = next.cloudOpacity * 0.76;
+    const isFpv = this.vehicleActive && this.vehicleCamMode === 'fpv';
+    this.cloudMat.opacity = next.cloudOpacity * (isFpv ? 0.36 : 0.76);
     this.isobarsGroup.visible = next.layers.isobars;
     this.currentSystem.group.visible = next.layers.currents;
     this.seaIceMesh.visible = next.layers.seaIce;
@@ -721,6 +756,9 @@ export class PolarSceneController {
       updatePolarDiscHeights(this.iceGeo, this.grid, 'ice-surface', next.verticalExaggeration);
       updatePolarDiscHeights(this.bedrockGeo, this.grid, 'bedrock-bathy', next.verticalExaggeration);
       this.repositionMarkers();
+      if (this.penguinHuddleGroup.visible) {
+        this.repositionPenguinHuddle();
+      }
 
       const coastLine = this.graticuleGroup.getObjectByName('coastline-outline');
       if (coastLine instanceof THREE.Line) {
@@ -737,6 +775,7 @@ export class PolarSceneController {
 
     this.refreshSurfaceTextures();
     this.refreshSeaIceTexture();
+    this.syncTerrainVisualStyle();
   }
 
   private applyLighting(preset: LightingPreset): void {
@@ -881,33 +920,72 @@ export class PolarSceneController {
     this.camGoalTarget = new THREE.Vector3(...p.target);
   }
 
+  private syncTerrainVisualStyle(): void {
+    const isFpv = this.vehicleActive && this.vehicleCamMode === 'fpv';
+    const showWire = this.config.layers.wireframe;
+    const iceMesh = this.iceGroup.getObjectByName('ice-sheet-mesh') as THREE.Mesh | undefined;
+    const iceVisible = iceMesh ? iceMesh.visible : true;
+
+    this.iceWireMesh.visible = showWire && iceVisible;
+    this.bedrockWireMesh.visible = showWire && (!iceVisible || this.config.baseMode === 'bedrock');
+
+    if (showWire) {
+      this.iceMat.color.setHex(0x112238);
+      this.iceMat.roughness = 0.96;
+      this.seaIceMat.color.setHex(0x152c46);
+      this.seaIceMat.opacity = 0.56;
+      this.bedrockMat.color.setHex(0x4a5d75);
+      this.cloudMat.opacity = this.config.cloudOpacity * (isFpv ? 0.36 : 0.65);
+    } else if (isFpv) {
+      // Soften bright snow glare in FPV even when wireframe is unchecked
+      this.iceMat.color.setHex(0x7895b5);
+      this.iceMat.roughness = 0.95;
+      this.seaIceMat.color.setHex(0x80a2c4);
+      this.seaIceMat.opacity = 0.72;
+      this.bedrockMat.color.setHex(0xcbd5e1);
+      this.cloudMat.opacity = this.config.cloudOpacity * 0.45;
+    } else {
+      this.iceMat.color.setHex(0xffffff);
+      this.iceMat.roughness = 1.0;
+      this.seaIceMat.color.setHex(0xffffff);
+      this.seaIceMat.opacity = 0.88;
+      this.bedrockMat.color.setHex(0xffffff);
+      this.cloudMat.opacity = this.config.cloudOpacity * 0.76;
+    }
+  }
+
   public setLiveCameraMode(mode: LiveCameraMode): void {
     this.config.liveCamera = mode;
     if (mode !== 'manual') {
       this.camGoalPos = null;
       this.camGoalTarget = null;
     }
-    if (mode === 'vehicle-chase') {
-      this.vehicleCamMode = 'chase';
+    if (mode === 'vehicle-chase' && !this.vehicleActive) {
+      this.vehicleCamMode = 'fpv';
     }
+    this.syncTerrainVisualStyle();
   }
 
   public setVehicleActive(active: boolean, lat?: number, lon?: number): void {
     this.vehicleActive = active;
-    this.vehicleGroup.visible = active;
     if (active) {
       if (typeof lat === 'number' && typeof lon === 'number') {
         this.spawnVehicleAtLatLon(lat, lon);
       }
-      this.vehicleCamMode = 'chase';
+      this.vehicleCamMode = 'fpv';
+      this.vehicleGroup.visible = false;
       this.config.liveCamera = 'vehicle-chase';
       this.camGoalPos = null;
       this.camGoalTarget = null;
       if (this.vehicleKind === 'snowcat') {
         this.spawnPenguinHuddleNearVehicle();
+      } else {
+        this.penguinHuddleGroup.visible = false;
       }
+      this.syncTerrainVisualStyle();
       this.emitVehicleTelemetry(true);
     } else {
+      this.vehicleGroup.visible = false;
       this.vehicleSpeed = 0;
       this.vehicleAnalog.throttle = 0;
       this.vehicleAnalog.steer = 0;
@@ -922,10 +1000,12 @@ export class PolarSceneController {
       if (this.config.liveCamera === 'vehicle-chase') {
         this.config.liveCamera = 'manual';
       }
-      if (Math.abs(this.camera.fov - 45) > 0.1) {
+      if (Math.abs(this.camera.fov - 45) > 0.1 || Math.abs(this.camera.near - 0.15) > 0.01) {
         this.camera.fov = 45;
+        this.camera.near = 0.15;
         this.camera.updateProjectionMatrix();
       }
+      this.syncTerrainVisualStyle();
       this.emitVehicleTelemetry(true);
     }
   }
@@ -944,28 +1024,40 @@ export class PolarSceneController {
       }
     }
     this.vehicleSpeed = 0;
+    this.syncTerrainVisualStyle();
     this.emitVehicleTelemetry(true);
   }
 
-  public spawnPenguinHuddleNearVehicle(): void {
-    const cosY = Math.cos(this.vehicleYaw);
-    const sinY = Math.sin(this.vehicleYaw);
+  private repositionPenguinHuddle(): void {
+    const cosY = Math.cos(this.penguinHuddleGroup.rotation.y);
+    const sinY = Math.sin(this.penguinHuddleGroup.rotation.y);
     const lift = this.explodeCurrent * 2.15;
+    this.penguinHuddleGroup.position.y = lift;
 
+    for (let i = 0; i < this.penguinHuddleEntries.length; i++) {
+      const p = this.penguinHuddleEntries[i];
+      const wx = this.penguinHuddleGroup.position.x + p.baseX * cosY + p.baseZ * sinY;
+      const wz = this.penguinHuddleGroup.position.z - p.baseX * sinY + p.baseZ * cosY;
+      const surf = this.getSurfaceWorldY(wx, wz);
+      const localY = surf.y - lift;
+      this.penguinHuddleBaseY[i] = localY;
+      p.group.position.y = localY;
+    }
+  }
+
+  public spawnPenguinHuddleNearVehicle(): void {
+    const lift = this.explodeCurrent * 2.15;
     this.penguinHuddleGroup.position.set(this.vehicleX, lift, this.vehicleZ);
     this.penguinHuddleGroup.rotation.y = this.vehicleYaw;
     this.penguinHuddleGroup.visible = true;
 
+    this.repositionPenguinHuddle();
     for (let i = 0; i < this.penguinHuddleEntries.length; i++) {
       const p = this.penguinHuddleEntries[i];
-      const wx = this.vehicleX + p.baseX * cosY + p.baseZ * sinY;
-      const wz = this.vehicleZ - p.baseX * sinY + p.baseZ * cosY;
-      const surf = this.getSurfaceWorldY(wx, wz);
-      const localY = surf.y - lift;
-      this.penguinHuddleBaseY[i] = localY;
       this.penguinKnockTimers[i] = 0;
       this.penguinCooldowns[i] = 0;
-      p.group.position.set(p.baseX, localY, p.baseZ);
+      p.group.position.x = p.baseX;
+      p.group.position.z = p.baseZ;
       p.group.rotation.set(0, p.baseYaw, 0);
     }
   }
@@ -973,6 +1065,7 @@ export class PolarSceneController {
   public setVehicleCameraMode(mode: VehicleCameraMode): void {
     this.vehicleCamMode = mode;
     this.vehicleGroup.visible = this.vehicleActive && mode !== 'fpv';
+    this.syncTerrainVisualStyle();
     if (mode !== 'orbit' && this.vehicleActive) {
       this.config.liveCamera = 'vehicle-chase';
       this.camGoalPos = null;
@@ -1504,7 +1597,7 @@ export class PolarSceneController {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     const showPlaces = this.config.layers.labels;
-    const showStations = this.config.layers.labels && this.config.layers.stations;
+    const showStations = this.config.layers.stationLabels && this.config.layers.stations;
     const ex = this.config.verticalExaggeration;
     const lift = this.explodeCurrent * 2.15;
 
@@ -1707,21 +1800,29 @@ export class PolarSceneController {
       }
     }
 
-    // Expressive dancing penguin troupe summoned ahead of the Snowcat
+    // Expressive dancing penguin troupe summoned ahead of the Snowcat (always grounded to live terrain Y)
     if (this.penguinHuddleGroup.visible) {
-      this.penguinHuddleGroup.position.y = ex * 2.15;
+      const lift = ex * 2.15;
+      this.penguinHuddleGroup.position.y = lift;
+      const cosH = Math.cos(this.penguinHuddleGroup.rotation.y);
+      const sinH = Math.sin(this.penguinHuddleGroup.rotation.y);
       const t = this.simTime;
       for (let i = 0; i < this.penguinHuddleEntries.length; i++) {
         const p = this.penguinHuddleEntries[i];
+        const wx = this.penguinHuddleGroup.position.x + p.baseX * cosH + p.baseZ * sinH;
+        const wz = this.penguinHuddleGroup.position.z - p.baseX * sinH + p.baseZ * cosH;
+        const by = this.getSurfaceWorldY(wx, wz).y - lift;
+        this.penguinHuddleBaseY[i] = by;
+
         const pt = t * p.waddleSpeed + p.phase;
         const sway = Math.sin(pt);
-        const by = this.penguinHuddleBaseY[i];
         const knock = this.penguinKnockTimers[i];
+        const hopUnit = p.hopAmp * 0.14;
 
         if (knock > 0) {
           this.penguinKnockTimers[i] = Math.max(0, knock - dt);
           const recover = Math.min(1, knock / 1.2);
-          p.group.position.set(p.baseX, by + 0.012 * recover, p.baseZ);
+          p.group.position.set(p.baseX, by + 0.002 * recover, p.baseZ);
           p.group.rotation.z = Math.PI * 0.48 * recover;
           p.group.rotation.x = Math.sin(knock * 9) * 0.25 * recover;
           p.group.rotation.y = p.baseYaw + knock * 2.5;
@@ -1734,11 +1835,11 @@ export class PolarSceneController {
         if (p.danceStyle === 0) {
           // Classic joyful left-right waddle & flipper flap
           p.group.position.set(
-            p.baseX + sway * 0.008,
-            by + Math.abs(Math.sin(pt)) * p.hopAmp * 0.2,
+            p.baseX + sway * 0.003,
+            by + Math.abs(Math.sin(pt)) * hopUnit * 0.35,
             p.baseZ
           );
-          p.group.rotation.z = sway * 0.28;
+          p.group.rotation.z = sway * 0.26;
           p.group.rotation.y = p.baseYaw + sway * p.turnAmp;
           const flap = 0.22 + Math.abs(Math.sin(pt * 1.8)) * 0.82;
           p.leftFlipper.rotation.z = -flap;
@@ -1748,7 +1849,7 @@ export class PolarSceneController {
         } else if (p.danceStyle === 1) {
           // Happy hop-bounce dance with alternating flipper cheer
           const bounce = Math.max(0, Math.sin(pt * 1.35));
-          p.group.position.set(p.baseX, by + bounce * bounce * p.hopAmp * 0.55, p.baseZ);
+          p.group.position.set(p.baseX, by + bounce * bounce * hopUnit * 0.85, p.baseZ);
           p.group.rotation.z = Math.sin(pt * 0.7) * 0.18;
           p.group.rotation.y = p.baseYaw + Math.sin(pt * 0.55) * 0.45;
           p.leftFlipper.rotation.z = -(0.35 + bounce * 0.95);
@@ -1758,9 +1859,9 @@ export class PolarSceneController {
         } else {
           // Side-shimmy head-bop groove
           p.group.position.set(
-            p.baseX + Math.sin(pt * 0.8) * 0.011,
-            by + Math.max(0, Math.cos(pt * 2.0)) * p.hopAmp * 0.26,
-            p.baseZ + Math.cos(pt * 0.8) * 0.006
+            p.baseX + Math.sin(pt * 0.8) * 0.004,
+            by + Math.max(0, Math.cos(pt * 2.0)) * hopUnit * 0.45,
+            p.baseZ + Math.cos(pt * 0.8) * 0.003
           );
           p.group.rotation.z = Math.cos(pt * 1.2) * 0.24;
           p.group.rotation.y = p.baseYaw + Math.sin(pt * 0.65) * 0.52;
@@ -1834,6 +1935,8 @@ export class PolarSceneController {
     this.activeIceTex?.dispose();
     this.activeBedrockTex?.dispose();
     this.activeSeaIceTex?.dispose();
+    this.iceWireMat.dispose();
+    this.bedrockWireMat.dispose();
     this.controls.dispose();
     this.renderer.dispose();
 
