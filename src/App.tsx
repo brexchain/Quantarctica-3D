@@ -11,6 +11,9 @@ import {
   Globe2,
   LogOut,
   Map,
+  Maximize2,
+  Menu,
+  Minimize2,
   Orbit,
   Plane,
   Scale,
@@ -33,7 +36,6 @@ import { SteeringCircle } from './components/SteeringCircle';
 import { SunriseSpinView } from './components/SunriseSpinView';
 import { PLACE_LABELS, RESEARCH_STATIONS } from './data/antarcticaData';
 import { EARTH_OBLIQUITY_DEG, getTodayDayOfYear } from './data/astronomy';
-import { formatLatLon } from './data/polarMath';
 import {
   ANTARCTIC_WILDLIFE_LAWS,
   LIVE_CAM_STATION_IDS,
@@ -42,6 +44,12 @@ import {
 import { AFRICA_LABELS } from './scene/africaContext';
 import { PolarSceneController, type ProjectedLabel } from './scene/polarScene';
 import { fetchAntarcticWeather } from './services/weatherService';
+import {
+  exitAppFullscreen,
+  isCompactLandscape,
+  isNativeFullscreen,
+  requestAppFullscreen,
+} from './utils/fullscreen';
 import type {
   AppViewMode,
   CameraPreset,
@@ -219,7 +227,14 @@ export default function App() {
   const [liveCamsOpen, setLiveCamsOpen] = useState(false);
   const [wildlifeCitation, setWildlifeCitation] = useState<WildlifeIncident | null>(null);
   const [activeTab, setActiveTab] = useState<DockTab>('layers');
-  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState<boolean>(() =>
+    typeof window !== 'undefined' && (window.innerWidth < 768 || isCompactLandscape())
+  );
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isLandscapePhone, setIsLandscapePhone] = useState<boolean>(() => isCompactLandscape());
+  const [showNavInGame, setShowNavInGame] = useState(false);
+  const userPinnedFullscreenRef = useRef(false);
+  const prevLandscapeRef = useRef<boolean>(isCompactLandscape());
   const [probe, setProbe] = useState<ProbeReading | null>(null);
   const [selectedFeature, setSelectedFeature] = useState<SelectedFeature | null>(null);
   const [weatherByStation, setWeatherByStation] = useState<Record<string, StationWeather>>({});
@@ -271,6 +286,61 @@ export default function App() {
   useEffect(() => {
     selectedStationRef.current = selectedFeature?.kind === 'station' ? selectedFeature.id : null;
   }, [selectedFeature]);
+
+  // Keep fullscreen state synced with native Fullscreen API and auto-enter wide mode on phone rotation
+  useEffect(() => {
+    const onFsChange = () => {
+      const nativeActive = isNativeFullscreen();
+      if (nativeActive) {
+        setIsFullscreen(true);
+      } else if (!userPinnedFullscreenRef.current && !isCompactLandscape()) {
+        setIsFullscreen(false);
+      }
+    };
+
+    const onOrientationOrResize = () => {
+      const nowLandscape = isCompactLandscape();
+      setIsLandscapePhone(nowLandscape);
+      if (nowLandscape && !prevLandscapeRef.current) {
+        // User turned phone sideways -> auto enter wide/fullscreen mode & collapse heavy dock
+        setIsFullscreen(true);
+        setDockCollapsed(true);
+        void requestAppFullscreen(false);
+      } else if (!nowLandscape && prevLandscapeRef.current && !userPinnedFullscreenRef.current) {
+        // Returned to portrait -> leave automatic wide mode
+        if (!isNativeFullscreen()) {
+          setIsFullscreen(false);
+        }
+      }
+      prevLandscapeRef.current = nowLandscape;
+    };
+
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    window.addEventListener('resize', onOrientationOrResize);
+    window.addEventListener('orientationchange', onOrientationOrResize);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+      window.removeEventListener('resize', onOrientationOrResize);
+      window.removeEventListener('orientationchange', onOrientationOrResize);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    setIsFullscreen((prev) => {
+      const next = !prev;
+      userPinnedFullscreenRef.current = next;
+      if (next) {
+        setDockCollapsed(true);
+        const preferLandscape = window.innerWidth < 900;
+        void requestAppFullscreen(preferLandscape);
+      } else {
+        void exitAppFullscreen();
+      }
+      return next;
+    });
+  }, []);
 
   const handleLabelsProject = useCallback(
     (places: ProjectedLabel[], stations: ProjectedLabel[]) => {
@@ -636,6 +706,11 @@ export default function App() {
     const st = selectedStationRef.current
       ? RESEARCH_STATIONS.find((s) => s.id === selectedStationRef.current)
       : RESEARCH_STATIONS.find((s) => s.id === 'union-glacier');
+    userPinnedFullscreenRef.current = true;
+    setIsFullscreen(true);
+    setDockCollapsed(true);
+    setShowNavInGame(false);
+    void requestAppFullscreen(window.innerWidth < 1024);
     controllerRef.current?.setVehicleActive(true, st?.lat, st?.lon);
     setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase', verticalExaggeration: 0.85 }));
   }, []);
@@ -644,12 +719,18 @@ export default function App() {
     const st = selectedStationRef.current
       ? RESEARCH_STATIONS.find((s) => s.id === selectedStationRef.current)
       : RESEARCH_STATIONS.find((s) => s.id === 'union-glacier');
+    userPinnedFullscreenRef.current = true;
+    setIsFullscreen(true);
+    setDockCollapsed(true);
+    setShowNavInGame(false);
+    void requestAppFullscreen(window.innerWidth < 1024);
     controllerRef.current?.setVehicleKind(kind);
     controllerRef.current?.setVehicleActive(true, st?.lat, st?.lon);
     setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase', verticalExaggeration: 0.85 }));
   }, []);
 
   const handleExitVehicle = useCallback(() => {
+    setShowNavInGame(false);
     controllerRef.current?.setVehicleActive(false);
     setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
   }, []);
@@ -690,7 +771,7 @@ export default function App() {
       : undefined;
 
   return (
-    <main className="relative w-full h-full overflow-hidden bg-[#070c15]">
+    <main className="relative w-full h-[100dvh] overflow-hidden bg-[#070c15]">
       {viewMode === 'atlas' ? (
         <div ref={mountRef} className="w-full h-full" />
       ) : viewMode === 'globe' ? (
@@ -801,89 +882,141 @@ export default function App() {
         </div>
       )}
 
-      {/* Minimal Top-Left Header */}
-      <header className="fixed top-4 left-5 z-20 pointer-events-none">
-        <div className="flex items-center gap-3 pointer-events-auto">
-          <h1 className="text-lg font-semibold tracking-tight text-slate-50 leading-tight whitespace-nowrap">
-            Quantarctica 3D
-          </h1>
-          <div className="flex items-center gap-0.5 p-0.5 rounded bg-[#09101e]/94 border border-slate-700/75">
-            <button
-              type="button"
-              onClick={handleOpenAtlas}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                viewMode === 'atlas'
-                  ? 'bg-sky-400 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
+      {/* Responsive Top Header (mobile-friendly full tab visibility + compact horizontal vehicle rows) */}
+      <header className="fixed top-2 sm:top-3 inset-x-0 z-20 px-2 sm:px-4 pointer-events-none flex flex-col gap-1.5">
+        {/* Top Navigation Row (auto-collapsed while driving/flying unless Menu is toggled) */}
+        {(!vehicle.active || showNavInGame) && (
+          <div className="flex flex-col lg:flex-row lg:items-center gap-1.5 lg:gap-2.5 pointer-events-auto max-w-full">
+            {/* Title + Fullscreen / Widescreen button */}
+            <div className="flex items-center justify-between lg:justify-start gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <h1 className="text-sm sm:text-base lg:text-lg font-semibold tracking-tight text-slate-50 leading-tight whitespace-nowrap drop-shadow">
+                  Quantarctica 3D
+                </h1>
+                {viewMode === 'atlas' && !isFullscreen && !isLandscapePhone && (
+                  <span className="hidden xl:inline text-[10px] font-mono text-slate-400 whitespace-nowrap">
+                    · {weatherSource === 'live' ? 'Live Open-Meteo' : weatherSource === 'loading' ? 'Syncing' : 'Climatology'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {vehicle.active && (
+                  <button
+                    type="button"
+                    onClick={() => setShowNavInGame(false)}
+                    className="flex items-center gap-1 px-2 py-1 rounded bg-slate-800/90 hover:bg-slate-700 border border-slate-600/75 text-[10.5px] font-medium text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                    Hide
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleToggleFullscreen}
+                  title={isFullscreen ? 'Exit fullscreen widescreen mode' : 'Enter fullscreen widescreen mode'}
+                  aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                  className={`flex items-center gap-1 px-2 py-1 rounded text-[10.5px] font-semibold border shadow transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+                    isFullscreen
+                      ? 'bg-sky-400 text-slate-950 border-sky-200'
+                      : 'bg-[#09101e]/94 hover:bg-slate-800 text-sky-200 border-sky-400/50'
+                  }`}
+                >
+                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                  <span>{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* All 6 Mode Tabs: 3x2 compact grid on vertical mobile so EVERY tab is visible, single row on sm+ */}
+            <nav
+              aria-label="Application views"
+              className="grid grid-cols-3 sm:flex sm:flex-nowrap sm:items-center gap-0.5 p-0.5 rounded-md bg-[#09101e]/94 border border-slate-700/75 shadow-lg w-full sm:w-fit max-w-full sm:overflow-x-auto no-scrollbar"
             >
-              <Map className="w-3 h-3" />
-              Polar Atlas
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenGlobe}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                viewMode === 'globe'
-                  ? 'bg-emerald-400 text-slate-950'
-                  : 'text-emerald-200 hover:text-white'
-              }`}
-            >
-              <Globe2 className="w-3 h-3" />
-              3D Sphere & NPC
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenOrbitalLab}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                viewMode === 'orbital'
-                  ? 'bg-amber-400 text-slate-950'
-                  : 'text-amber-200 hover:text-white'
-              }`}
-            >
-              <Orbit className="w-3 h-3" />
-              Spacetime & Orbit
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenSunrise}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                viewMode === 'sunrise'
-                  ? 'bg-rose-400 text-slate-950'
-                  : 'text-rose-200 hover:text-white'
-              }`}
-            >
-              <Sunrise className="w-3 h-3" />
-              Sunrise & Spin
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenGlassGlobe}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                viewMode === 'glass-globe'
-                  ? 'bg-cyan-400 text-slate-950'
-                  : 'text-cyan-200 hover:text-white'
-              }`}
-            >
-              <Sparkles className="w-3 h-3" />
-              Glass Globe
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOpenStationWalk()}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                viewMode === 'station-walk'
-                  ? 'bg-amber-400 text-slate-950 font-semibold'
-                  : 'text-amber-200 hover:text-white'
-              }`}
-            >
-              <Footprints className="w-3 h-3" />
-              Station Walk
-            </button>
+              <button
+                type="button"
+                onClick={handleOpenAtlas}
+                className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'atlas'
+                    ? 'bg-sky-400 text-slate-950 font-semibold'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Map className="w-3 h-3 shrink-0" />
+                <span className="sm:hidden">Atlas</span>
+                <span className="hidden sm:inline">Polar Atlas</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenGlobe}
+                className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'globe'
+                    ? 'bg-emerald-400 text-slate-950 font-semibold'
+                    : 'text-emerald-200 hover:text-white'
+                }`}
+              >
+                <Globe2 className="w-3 h-3 shrink-0" />
+                <span className="sm:hidden">3D Sphere</span>
+                <span className="hidden sm:inline">3D Sphere & NPC</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenOrbitalLab}
+                className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'orbital'
+                    ? 'bg-amber-400 text-slate-950 font-semibold'
+                    : 'text-amber-200 hover:text-white'
+                }`}
+              >
+                <Orbit className="w-3 h-3 shrink-0" />
+                <span className="sm:hidden">Orbit</span>
+                <span className="hidden sm:inline">Spacetime & Orbit</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenSunrise}
+                className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'sunrise'
+                    ? 'bg-rose-400 text-slate-950 font-semibold'
+                    : 'text-rose-200 hover:text-white'
+                }`}
+              >
+                <Sunrise className="w-3 h-3 shrink-0" />
+                <span className="sm:hidden">Sunrise</span>
+                <span className="hidden sm:inline">Sunrise & Spin</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenGlassGlobe}
+                className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'glass-globe'
+                    ? 'bg-cyan-400 text-slate-950 font-semibold'
+                    : 'text-cyan-200 hover:text-white'
+                }`}
+              >
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span className="sm:hidden">Glass</span>
+                <span className="hidden sm:inline">Glass Globe</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenStationWalk()}
+                className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'station-walk'
+                    ? 'bg-amber-400 text-slate-950 font-semibold'
+                    : 'text-amber-200 hover:text-white'
+                }`}
+              >
+                <Footprints className="w-3 h-3 shrink-0" />
+                <span className="sm:hidden">Walk</span>
+                <span className="hidden sm:inline">Station Walk</span>
+              </button>
+            </nav>
           </div>
-        </div>
-        {viewMode === 'atlas' && (
-          <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+        )}
+
+        {viewMode === 'atlas' && !vehicle.active && !isFullscreen && !isLandscapePhone && (
+          <p className="hidden sm:block text-[10.5px] font-mono text-slate-400 -mt-0.5">
             South Polar Stereographic · 54°S–90°S + Southern Africa ·{' '}
             {weatherSource === 'live'
               ? 'Live Open-Meteo'
@@ -894,35 +1027,39 @@ export default function App() {
         )}
 
         {viewMode === 'atlas' && !vehicle.active ? (
-          <div className="mt-2.5 flex flex-col items-stretch gap-1.5 w-[160px] pointer-events-auto">
+          /* Quick Launch Bar: horizontal compact row on mobile, vertical sidebar on desktop */
+          <div className="flex flex-row flex-wrap lg:flex-col items-center lg:items-stretch gap-1 lg:gap-1.5 lg:w-[162px] pointer-events-auto">
             <button
               type="button"
               onClick={() => setLiveCamsOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-600/85 hover:bg-emerald-500 text-white border border-emerald-400/60 text-[11px] font-medium shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded bg-emerald-600/88 hover:bg-emerald-500 text-white border border-emerald-400/60 text-[10.5px] sm:text-[11px] font-medium shadow-lg transition-colors cursor-pointer whitespace-nowrap"
             >
               <Video className="w-3.5 h-3.5 shrink-0" />
-              Live Cams (16)
+              <span className="sm:hidden">Cams (16)</span>
+              <span className="hidden sm:inline">Live Cams (16)</span>
             </button>
             <button
               type="button"
               onClick={() => handleStartVehicleWithKind('snowcat')}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-red-600/85 hover:bg-red-500 text-white border border-red-400/60 text-[11px] font-medium shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded bg-red-600/90 hover:bg-red-500 text-white border border-red-400/70 text-[10.5px] sm:text-[11px] font-semibold shadow-lg transition-colors cursor-pointer whitespace-nowrap"
             >
               <Truck className="w-3.5 h-3.5 shrink-0" />
-              Drive Snowcat
+              <span className="sm:hidden">Snowcat</span>
+              <span className="hidden sm:inline">Drive Snowcat</span>
             </button>
             <button
               type="button"
               onClick={() => handleStartVehicleWithKind('twin-otter')}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0c1a2e]/92 hover:bg-slate-800 text-sky-200 border border-sky-400/45 text-[11px] font-medium shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded bg-[#0c1a2e]/92 hover:bg-slate-800 text-sky-200 border border-sky-400/50 text-[10.5px] sm:text-[11px] font-semibold shadow-lg transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plane className="w-3.5 h-3.5 shrink-0" />
-              Fly Twin Otter
+              <span className="sm:hidden">Twin Otter</span>
+              <span className="hidden sm:inline">Fly Twin Otter</span>
             </button>
             <button
               type="button"
               onClick={() => setStoryOpen((v) => !v)}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded border text-[10.5px] sm:text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 storyOpen
                   ? 'bg-amber-400 text-slate-950 border-amber-300'
                   : 'bg-[#09101e]/92 hover:bg-slate-800 text-amber-200 border-amber-400/40'
@@ -933,149 +1070,138 @@ export default function App() {
             </button>
           </div>
         ) : viewMode === 'atlas' ? (
-          <div className="mt-2.5 pointer-events-auto bg-[#09101e]/94 border border-slate-700/80 rounded-lg p-2 shadow-2xl w-[186px] flex flex-col gap-2">
-            {/* Vertical Vehicle Selector */}
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-[9.5px] font-mono uppercase tracking-wider text-slate-300 px-0.5 pb-1 border-b border-slate-800">
-                <span className="font-semibold text-amber-300 flex items-center gap-1">
-                  <Truck className="w-3 h-3 text-red-400" />
-                  Vehicle Active
+          /* ACTIVE VEHICLE HUD: Two ultra-compact horizontal rows stacked one below the other */
+          <div className="pointer-events-auto flex flex-col gap-1 w-fit max-w-full bg-[#09101e]/88 backdrop-blur-sm border border-slate-700/80 rounded-lg p-1.5 shadow-2xl">
+            {/* Horizontal Row 1: Menu toggle · Active Vehicle switch · Live Telemetry · Fullscreen · Red Exit */}
+            <div className="flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowNavInGame((v) => !v)}
+                  title="Show or hide top app navigation"
+                  aria-label="Toggle navigation menu"
+                  className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium border cursor-pointer transition-colors ${
+                    showNavInGame
+                      ? 'bg-slate-200 text-slate-950 border-white'
+                      : 'bg-slate-800/90 text-slate-200 border-slate-600/70 hover:text-white'
+                  }`}
+                >
+                  <Menu className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Menu</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchVehicle('snowcat')}
+                  className={`flex items-center gap-1 px-2 py-1 rounded text-[10.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    vehicle.kind === 'snowcat'
+                      ? 'bg-red-500 text-white shadow'
+                      : 'bg-slate-800/85 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Truck className="w-3 h-3 shrink-0" />
+                  Snowcat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchVehicle('twin-otter')}
+                  className={`flex items-center gap-1 px-2 py-1 rounded text-[10.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    vehicle.kind === 'twin-otter'
+                      ? 'bg-red-500 text-white shadow'
+                      : 'bg-slate-800/85 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Plane className="w-3 h-3 shrink-0" />
+                  Twin Otter
+                </button>
+              </div>
+
+              <div className="hidden md:flex items-center gap-2 font-mono tabular-nums text-[10px] text-slate-200 px-2 border-x border-slate-700/80 shrink-0">
+                <span className="flex items-center gap-0.5 text-amber-300">
+                  <Compass className="w-3 h-3" />
+                  {String(vehicle.headingDeg).padStart(3, '0')}°
                 </span>
+                <span className="text-sky-300">{vehicle.speedDisplay}</span>
+                <span className="text-slate-300">{vehicle.altitudeM.toLocaleString()} m</span>
+                <span className="text-slate-400">{vehicle.zone}</span>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleToggleFullscreen}
+                  title={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                  aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                  className={`p-1 rounded border transition-colors cursor-pointer ${
+                    isFullscreen
+                      ? 'bg-sky-400 text-slate-950 border-sky-200'
+                      : 'bg-slate-800/90 text-sky-300 border-slate-600/70 hover:text-white'
+                  }`}
+                >
+                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                </button>
                 <button
                   type="button"
                   onClick={handleExitVehicle}
-                  className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 hover:bg-red-500 text-white font-bold text-[10.5px] shadow-md border border-red-400/80 transition-all active:scale-95 cursor-pointer normal-case tracking-normal"
-                  title="Exit Snowcat / Flight simulation and return to Polar Atlas"
+                  className="flex items-center gap-1 px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-bold text-[10.5px] shadow-md border border-red-300 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                  title="Exit vehicle simulation and return to Polar Atlas"
                 >
                   <LogOut className="w-3 h-3" />
                   <span>Exit</span>
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => handleSwitchVehicle('snowcat')}
-                className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded text-[10.5px] font-medium cursor-pointer transition-colors ${
-                  vehicle.kind === 'snowcat'
-                    ? 'bg-red-500 text-white shadow'
-                    : 'bg-slate-800/80 text-slate-300 hover:text-white'
-                }`}
-              >
-                <span className="flex items-center gap-1.5">
-                  <Truck className="w-3.5 h-3.5 shrink-0" />
-                  Snowcat
-                </span>
-                <span className="text-[8.5px] font-mono opacity-80">Ground</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchVehicle('twin-otter')}
-                className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded text-[10.5px] font-medium cursor-pointer transition-colors ${
-                  vehicle.kind === 'twin-otter'
-                    ? 'bg-red-500 text-white shadow'
-                    : 'bg-slate-800/80 text-slate-300 hover:text-white'
-                }`}
-              >
-                <span className="flex items-center gap-1.5">
-                  <Plane className="w-3.5 h-3.5 shrink-0" />
-                  Twin Otter
-                </span>
-                <span className="text-[8.5px] font-mono opacity-80">Flight</span>
-              </button>
             </div>
 
-            {/* Vertical Camera Views Switcher on Left Side */}
-            <div className="flex flex-col gap-1 pt-1.5 border-t border-slate-800">
-              <div className="flex items-center justify-between text-[9px] font-mono uppercase tracking-wider text-slate-400 px-0.5">
-                <span>View (C)</span>
-                <span className="text-sky-300/90 normal-case">{config.verticalExaggeration.toFixed(2)}×</span>
-              </div>
+            {/* Horizontal Row 2 directly below Row 1: Camera Views + Wireframe/Labels + Penguins */}
+            <div className="flex items-center gap-1 pt-1 border-t border-slate-800/90 overflow-x-auto no-scrollbar">
               {VEHICLE_CAM_MODES.map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => handleSetVehicleCam(m.id)}
-                  className={`flex items-center justify-between px-2 py-1 rounded text-[10px] font-mono font-medium cursor-pointer transition-colors border ${
+                  className={`px-2 py-0.5 rounded text-[10px] font-mono cursor-pointer transition-colors border whitespace-nowrap shrink-0 ${
                     vehicle.cameraMode === m.id
-                      ? 'bg-sky-400 text-slate-950 border-sky-300 font-semibold'
+                      ? 'bg-sky-400 text-slate-950 border-sky-300 font-bold'
                       : 'bg-slate-900/90 text-slate-300 border-slate-700/70 hover:text-white hover:border-slate-500'
                   }`}
+                  title={m.hint}
                 >
-                  <span>{m.label}</span>
-                  <span
-                    className={`text-[8.5px] ${
-                      vehicle.cameraMode === m.id ? 'text-slate-900/80' : 'text-slate-400'
-                    }`}
-                  >
-                    {m.hint}
-                  </span>
+                  {m.label}
                 </button>
               ))}
-            </div>
-
-            {/* Optional Display Checkboxes & Penguin Troupe */}
-            <div className="flex flex-col gap-1.5 pt-1.5 border-t border-slate-800">
-              <div className="flex flex-col gap-1 px-0.5">
-                <label className="inline-flex items-center justify-between gap-2 text-[10px] font-mono text-slate-200 cursor-pointer select-none">
-                  <span>Wireframe surface</span>
-                  <input
-                    type="checkbox"
-                    checked={config.layers.wireframe}
-                    onChange={() => handleToggleLayer('wireframe')}
-                    className="accent-sky-400 w-3.5 h-3.5 rounded cursor-pointer"
-                  />
-                </label>
-                <label className="inline-flex items-center justify-between gap-2 text-[10px] font-mono text-slate-200 cursor-pointer select-none">
-                  <span>Station labels</span>
-                  <input
-                    type="checkbox"
-                    checked={config.layers.stationLabels}
-                    onChange={() => handleToggleLayer('stationLabels')}
-                    className="accent-amber-400 w-3.5 h-3.5 rounded cursor-pointer"
-                  />
-                </label>
-              </div>
-
+              <span className="h-3.5 w-px bg-slate-700/80 mx-0.5 shrink-0" />
+              <label className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900/70 border border-slate-700/70 text-[9.5px] font-mono text-slate-200 cursor-pointer select-none whitespace-nowrap shrink-0">
+                <input
+                  type="checkbox"
+                  checked={config.layers.wireframe}
+                  onChange={() => handleToggleLayer('wireframe')}
+                  className="accent-sky-400 w-3 h-3 rounded cursor-pointer"
+                />
+                Wire
+              </label>
+              <label className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900/70 border border-slate-700/70 text-[9.5px] font-mono text-slate-200 cursor-pointer select-none whitespace-nowrap shrink-0">
+                <input
+                  type="checkbox"
+                  checked={config.layers.stationLabels}
+                  onChange={() => handleToggleLayer('stationLabels')}
+                  className="accent-amber-400 w-3 h-3 rounded cursor-pointer"
+                />
+                Labels
+              </label>
               <button
                 type="button"
                 onClick={handleSpawnPenguins}
-                className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-[10px] font-mono text-amber-200 cursor-pointer"
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/18 hover:bg-amber-500/30 border border-amber-400/45 text-[9.5px] font-mono text-amber-200 cursor-pointer whitespace-nowrap shrink-0"
                 title="Summon 14 dancing penguins ahead of the vehicle"
               >
                 <Users className="w-3 h-3" />
-                Summon Penguins
-              </button>
-
-              <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 font-mono tabular-nums text-[10px] text-slate-200 px-0.5">
-                <span className="flex items-center gap-1">
-                  <Compass className="w-3 h-3 text-amber-400 shrink-0" />
-                  {String(vehicle.headingDeg).padStart(3, '0')}°
-                </span>
-                <span className="text-sky-300 text-right">{vehicle.speedDisplay}</span>
-                <span className="text-slate-300">{vehicle.altitudeM.toLocaleString()} m</span>
-                <span className="text-slate-400 text-right truncate">{vehicle.zone}</span>
-              </div>
-              <div className="text-[8.5px] font-mono text-slate-400 px-0.5 leading-tight space-y-0.5">
-                <div>{formatLatLon(vehicle.lat, vehicle.lon)}</div>
-                <div className="text-slate-500">
-                  {vehicle.kind === 'twin-otter' ? 'WASD · Q/E alt · C view' : 'WASD / Wheel · C view'}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleExitVehicle}
-                className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md bg-red-600 hover:bg-red-500 text-white font-bold text-[11px] shadow-md border border-red-400 transition-all active:scale-95 cursor-pointer mt-1"
-                title="Exit vehicle simulation and return to Polar Atlas"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Exit {vehicle.kind === 'twin-otter' ? 'Twin Otter' : 'Snowcat'}</span>
+                Penguins
               </button>
             </div>
           </div>
         ) : null}
 
         {viewMode === 'atlas' && config.liveCamera !== 'manual' && config.liveCamera !== 'vehicle-chase' && (
-          <div className="mt-2 inline-flex items-center gap-2.5 pointer-events-auto bg-[#09101e]/94 border border-amber-400/50 rounded-lg px-3 py-1 text-[11px] font-mono text-amber-200 shadow-xl">
+          <div className="inline-flex items-center gap-2 pointer-events-auto w-fit bg-[#09101e]/94 border border-amber-400/50 rounded-lg px-2.5 py-1 text-[10.5px] font-mono text-amber-200 shadow-xl">
             <span>
               {LIVE_CAM_TITLES[config.liveCamera]}
               {config.liveCamera === 'station-cam' && activeStation
@@ -1085,7 +1211,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleLiveCamera('manual')}
-              className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 hover:bg-red-500 text-white font-bold text-[10.5px] shadow border border-red-400 transition-all active:scale-95 cursor-pointer normal-case"
+              className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-600 hover:bg-red-500 text-white font-bold text-[10px] shadow border border-red-400 transition-all active:scale-95 cursor-pointer normal-case"
               title="Exit live camera and return to manual navigation"
             >
               <LogOut className="w-3 h-3" />
@@ -1096,7 +1222,7 @@ export default function App() {
       </header>
 
       {viewMode === 'atlas' && vehicle.active && vehicle.cameraMode === 'fpv' && (
-        <FpvCockpitOverlay vehicle={vehicle} onExit={handleExitVehicle} />
+        <FpvCockpitOverlay vehicle={vehicle} />
       )}
 
       {viewMode === 'atlas' && vehicle.active && (
@@ -1219,7 +1345,7 @@ export default function App() {
             selectedFeature={selectedFeature}
             probe={probe}
             weatherByStation={weatherByStation}
-            hideLegend={vehicle.active && vehicle.cameraMode === 'fpv'}
+            hideLegend={(vehicle.active && vehicle.cameraMode === 'fpv') || isLandscapePhone}
             onClearSelection={handleClearSelection}
             onFocusCoords={handleFocusCoords}
             onCloseupCoords={handleCloseupCoords}
@@ -1232,8 +1358,10 @@ export default function App() {
               config={config}
               activeTab={activeTab}
               collapsed={dockCollapsed}
+              isFullscreen={isFullscreen}
               onTabChange={setActiveTab}
               onToggleCollapse={() => setDockCollapsed((p) => !p)}
+              onToggleFullscreen={handleToggleFullscreen}
               onUpdateConfig={handleUpdateConfig}
               onToggleLayer={handleToggleLayer}
               onCameraPreset={handleCameraPreset}

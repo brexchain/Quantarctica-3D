@@ -473,7 +473,7 @@ export function InspectorCard({
   return (
     <>
       {!hideLegend && (
-        <div className="fixed bottom-3 right-4 z-20 pointer-events-auto bg-[#09101e]/92 border border-slate-700/60 rounded px-2 py-1.5 w-[152px]">
+        <div className="hidden md:block fixed bottom-3 right-4 z-20 pointer-events-auto bg-[#09101e]/92 border border-slate-700/60 rounded px-2 py-1.5 w-[152px]">
           <div className="text-[9px] font-medium text-slate-300 leading-none mb-1 truncate">
             {legend.title}
           </div>
@@ -489,11 +489,11 @@ export function InspectorCard({
         </div>
       )}
 
-      <div className="fixed top-4 right-4 z-20 flex flex-col items-end gap-2 pointer-events-auto">
+      <div className="fixed top-[108px] sm:top-14 lg:top-4 right-2 sm:right-4 z-20 flex flex-col items-end gap-2 pointer-events-auto max-w-[calc(100vw-16px)]">
         {selectedFeature && renderSelected()}
 
       {probe && !selectedFeature && (
-        <div className="bg-[#09101e]/92 border border-slate-700/60 rounded-lg px-3 py-2.5 w-[240px] font-mono tabular-nums text-[11px]">
+        <div className="hidden lg:block bg-[#09101e]/92 border border-slate-700/60 rounded-lg px-3 py-2.5 w-[240px] font-mono tabular-nums text-[11px]">
           <div className="flex items-center justify-between text-slate-200 pb-1.5 mb-1.5 border-b border-slate-800">
             <span className="font-sans font-medium text-[11px]">{probe.zone}</span>
             <span className="text-sky-300">{probe.temperatureC.toFixed(1)} °C</span>

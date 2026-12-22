@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import {
-  Camera,
   ChevronDown,
   ChevronUp,
   Layers,
+  Maximize2,
+  Minimize2,
   Mountain,
   Pause,
   Play,
@@ -71,8 +72,10 @@ interface ControlDockProps {
   config: SceneConfig;
   activeTab: DockTab;
   collapsed: boolean;
+  isFullscreen?: boolean;
   onTabChange: (tab: DockTab) => void;
   onToggleCollapse: () => void;
+  onToggleFullscreen?: () => void;
   onUpdateConfig: (patch: Partial<SceneConfig>) => void;
   onToggleLayer: (key: keyof LayerVisibility) => void;
   onCameraPreset: (preset: CameraPreset) => void;
@@ -87,8 +90,10 @@ export function ControlDock({
   config,
   activeTab,
   collapsed,
+  isFullscreen = false,
   onTabChange,
   onToggleCollapse,
+  onToggleFullscreen,
   onUpdateConfig,
   onToggleLayer,
   onCameraPreset,
@@ -145,20 +150,20 @@ export function ControlDock({
 
   return (
     <div
-      className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center transition-transform duration-200 ease-out w-[min(960px,95vw)] pointer-events-none ${
-        collapsed ? 'translate-y-[calc(100%-26px)]' : 'translate-y-0'
+      className={`fixed bottom-1.5 sm:bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center transition-transform duration-200 ease-out w-[min(960px,98vw)] sm:w-[min(960px,95vw)] pointer-events-none ${
+        collapsed ? 'translate-y-[calc(100%-24px)]' : 'translate-y-0'
       }`}
     >
       <button
         type="button"
         onClick={onToggleCollapse}
         aria-label={collapsed ? 'Show controls' : 'Hide controls'}
-        className="pointer-events-auto flex items-center gap-1.5 px-3 py-1 rounded-t-md bg-[#09101e]/94 border border-b-0 border-slate-700/70 text-[11px] font-medium text-slate-300 hover:text-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+        className="pointer-events-auto flex items-center gap-1.5 px-3 py-0.5 rounded-t-md bg-[#09101e]/94 border border-b-0 border-slate-700/70 text-[10.5px] font-medium text-slate-300 hover:text-slate-50 transition-colors cursor-pointer whitespace-nowrap"
       >
         {collapsed ? (
           <>
             <ChevronUp className="w-3.5 h-3.5" />
-            Show controls
+            Controls
           </>
         ) : (
           <>
@@ -169,8 +174,8 @@ export function ControlDock({
       </button>
 
       <div className="pointer-events-auto w-full bg-[#09101e]/95 border border-slate-700/70 rounded-lg shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-800/90">
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div className="flex items-center justify-between gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 border-b border-slate-800/90">
+          <div className="flex items-center gap-0.5 sm:gap-1 overflow-x-auto no-scrollbar">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -179,25 +184,26 @@ export function ControlDock({
                   key={tab.id}
                   type="button"
                   onClick={() => onTabChange(tab.id)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'bg-sky-500/20 text-sky-200 border border-sky-400/35'
                       : 'text-slate-400 hover:text-slate-100 border border-transparent'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
-                  {tab.label}
+                  <span className="hidden sm:inline">{tab.label}</span>
+                  <span className="sm:hidden">{tab.label.split(' ')[0]}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => onUpdateConfig({ isPlaying: !config.isPlaying })}
               title={config.isPlaying ? 'Pause simulation (Space)' : 'Resume simulation (Space)'}
-              className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-[11px] font-bold shadow-md border transition-all whitespace-nowrap cursor-pointer active:scale-95 ${
+              className={`flex items-center gap-1 px-2.5 sm:px-3 py-1 rounded-md text-[10.5px] sm:text-[11px] font-bold shadow-md border transition-all whitespace-nowrap cursor-pointer active:scale-95 ${
                 config.isPlaying
                   ? 'bg-rose-500 hover:bg-rose-400 text-white border-rose-300 shadow-rose-500/30'
                   : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 border-emerald-200 shadow-emerald-500/30'
@@ -206,29 +212,44 @@ export function ControlDock({
               {config.isPlaying ? (
                 <>
                   <Pause className="w-3 h-3 fill-current" />
-                  <span>Stop Live</span>
+                  <span className="hidden sm:inline">Stop Live</span>
+                  <span className="sm:hidden">Stop</span>
                 </>
               ) : (
                 <>
                   <Play className="w-3 h-3 fill-current" />
-                  <span>Play Live</span>
+                  <span className="hidden sm:inline">Play Live</span>
+                  <span className="sm:hidden">Play</span>
                 </>
               )}
             </button>
             <button
               type="button"
-              onClick={() => onCameraPreset('oblique')}
-              title="Reset camera view to oblique (R)"
-              aria-label="Reset camera view"
-              className="flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold text-slate-200 hover:text-white bg-slate-800/90 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer"
+              onClick={onToggleFullscreen ?? (() => onCameraPreset('oblique'))}
+              title={isFullscreen ? 'Exit widescreen / fullscreen' : 'Enter widescreen / fullscreen'}
+              aria-label={isFullscreen ? 'Exit widescreen fullscreen' : 'Toggle widescreen fullscreen'}
+              className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                isFullscreen
+                  ? 'bg-sky-400 text-slate-950 border-sky-200'
+                  : 'text-slate-100 hover:text-white bg-slate-800/90 hover:bg-slate-700 border-slate-600/80'
+              }`}
             >
-              <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <span>Camera</span>
+              {isFullscreen ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Exit Wide</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="hidden sm:inline">Widescreen</span>
+                </>
+              )}
             </button>
           </div>
         </div>
 
-        <div className="px-3.5 py-2.5">
+        <div className="px-2.5 sm:px-3.5 py-2 max-h-[38vh] overflow-y-auto">
           {activeTab === 'layers' && (
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -569,6 +590,15 @@ export function ControlDock({
                     {cv.label}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => onCameraPreset('oblique')}
+                  title="Reset camera view (R)"
+                  className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reset
+                </button>
               </div>
               <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-slate-800/80">
                 <div className="flex items-center gap-1">

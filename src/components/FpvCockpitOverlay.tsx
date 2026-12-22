@@ -192,9 +192,9 @@ export function FpvCockpitOverlay({ vehicle, onExit }: FpvCockpitOverlayProps) {
         }}
       />
 
-      {/* Top Windshield Visor Frame & Rear-View Mirror */}
-      <div className="absolute top-0 left-0 right-0 h-[34px] bg-gradient-to-b from-[#0b1018] via-[#0e1520]/90 to-transparent border-b border-slate-700/35" />
-      <div className="absolute top-3 left-1/2 -translate-x-1/2 flex flex-col items-center">
+      {/* Top Windshield Visor Frame & Rear-View Mirror (hidden on compact mobile landscape) */}
+      <div className="hidden md:block absolute top-0 left-0 right-0 h-[34px] bg-gradient-to-b from-[#0b1018] via-[#0e1520]/90 to-transparent border-b border-slate-700/35" />
+      <div className="hidden md:flex absolute top-3 left-1/2 -translate-x-1/2 flex-col items-center">
         <div className="w-1 h-4 bg-[#171f2b]" />
         <div className="w-[116px] h-[22px] rounded-md bg-[#0a0f17] border border-slate-600/50 shadow-lg flex items-center justify-center">
           <span className="text-[8.5px] font-mono tracking-widest text-slate-400">
@@ -203,7 +203,7 @@ export function FpvCockpitOverlay({ vehicle, onExit }: FpvCockpitOverlayProps) {
         </div>
       </div>
 
-      {/* Prominent Red Exit Button in Cockpit */}
+      {/* Prominent Red Exit Button in Cockpit (optional, hidden when top vehicle bar already shows Exit) */}
       {onExit && (
         <div className="absolute top-3 right-4 z-20 pointer-events-auto">
           <button
@@ -218,9 +218,9 @@ export function FpvCockpitOverlay({ vehicle, onExit }: FpvCockpitOverlayProps) {
         </div>
       )}
 
-      {/* Angled Left & Right Cab A-Pillars + Dashboard Hood Sill */}
+      {/* Angled Left & Right Cab A-Pillars + Dashboard Hood Sill (desktop only so mobile stays wide open) */}
       <svg
-        className="absolute inset-0 w-full h-full"
+        className="hidden md:block absolute inset-0 w-full h-full"
         viewBox="0 0 1000 600"
         preserveAspectRatio="none"
       >
@@ -266,19 +266,47 @@ export function FpvCockpitOverlay({ vehicle, onExit }: FpvCockpitOverlayProps) {
       {/* Center Artificial Horizon Crosshair HUD for Twin Otter */}
       {isAir && (
         <div
-          className="absolute top-[44%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[150px] h-[90px] flex items-center justify-center opacity-55"
+          className="absolute top-[46%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[130px] h-[80px] flex items-center justify-center opacity-55"
           style={{
             transform: `translate(-50%, -50%) rotate(${vehicle.rollDeg}deg) translateY(${vehicle.pitchDeg * 1.5}px)`,
           }}
         >
-          <div className="w-10 h-[1.5px] bg-emerald-400" />
-          <div className="w-3 h-3 rounded-full border border-emerald-400 mx-2" />
-          <div className="w-10 h-[1.5px] bg-emerald-400" />
+          <div className="w-8 sm:w-10 h-[1.5px] bg-emerald-400" />
+          <div className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full border border-emerald-400 mx-2" />
+          <div className="w-8 sm:w-10 h-[1.5px] bg-emerald-400" />
         </div>
       )}
 
-      {/* FULL-BOTTOM COCKPIT / VEHICLE INSTRUMENT CONSOLE */}
-      <div className="absolute bottom-2 left-3 right-3 max-w-[1140px] mx-auto px-3.5 py-2 rounded-xl bg-[#050a13]/96 border border-slate-700/85 shadow-2xl flex items-center justify-between gap-3 overflow-x-auto">
+      {/* ULTRA-COMPACT MOBILE / LANDSCAPE HUD STRIP */}
+      <div className="flex md:hidden absolute bottom-1.5 left-2 right-2 px-2.5 py-1.5 rounded-lg bg-[#050a13]/90 border border-slate-700/80 shadow-xl items-center justify-between gap-2 font-mono tabular-nums text-[10px] overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-sm font-bold leading-none" style={{ color: accent }}>
+            {vehicle.speedValue}
+          </span>
+          <span className="text-[8.5px] text-slate-400 uppercase">{vehicle.speedUnit}</span>
+        </div>
+        <span className="text-slate-600">·</span>
+        <span className="flex items-center gap-0.5 text-slate-100 shrink-0">
+          <Compass className="w-3 h-3 text-amber-400" />
+          {String(vehicle.headingDeg).padStart(3, '0')}°
+        </span>
+        <span className="text-slate-600">·</span>
+        <span className="text-sky-300 shrink-0">{vehicle.altitudeM.toLocaleString()}m</span>
+        <span className="text-slate-600">·</span>
+        <span className="text-cyan-200 shrink-0">{vehicle.ambientTempC.toFixed(0)}°C</span>
+        <span className="hidden min-[460px]:inline text-slate-600">·</span>
+        <span className="hidden min-[460px]:inline text-emerald-300 truncate max-w-[140px]">
+          {vehicle.nearestStationName} ({vehicle.nearestStationDistKm}km)
+        </span>
+        {wildlifeAlert && (
+          <span className="px-1.5 py-0.5 rounded bg-red-600 text-white font-bold text-[9px] shrink-0">
+            PENGUINS ~{vehicle.nearestPenguinDistM}m!
+          </span>
+        )}
+      </div>
+
+      {/* FULL-BOTTOM COCKPIT / VEHICLE INSTRUMENT CONSOLE (desktop) */}
+      <div className="hidden md:flex absolute bottom-2 left-3 right-3 max-w-[1140px] mx-auto px-3.5 py-2 rounded-xl bg-[#050a13]/96 border border-slate-700/85 shadow-2xl items-center justify-between gap-3 overflow-x-auto">
         {/* 1. Speedometer & Throttle / Power */}
         <div className="flex items-center gap-2.5 pr-3 border-r border-slate-800 shrink-0">
           <div className="relative w-[88px] h-[64px] flex items-end justify-center">
