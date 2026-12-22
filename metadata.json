@@ -1,0 +1,6 @@
+{
+  "name": "Quantarctica 3D",
+  "description": "Interactive circular South Polar Stereographic 3D atlas of Antarctica inspired by Quantarctica, featuring topography, subglacial bedrock, real-time weather, katabatic winds, ocean currents, sea ice extent, aurora australis, and research stations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

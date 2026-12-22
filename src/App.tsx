@@ -1,0 +1,1170 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Compass,
+  Flag,
+  Globe2,
+  Map,
+  Orbit,
+  Plane,
+  Scale,
+  Sparkles,
+  Sunrise,
+  Truck,
+  Users,
+  Video,
+  X,
+} from 'lucide-react';
+import { ControlDock } from './components/ControlDock';
+import { FpvCockpitOverlay } from './components/FpvCockpitOverlay';
+import { GlassGlobeView } from './components/GlassGlobeView';
+import { InspectorCard } from './components/InspectorCard';
+import { LiveCamGallery } from './components/LiveCamGallery';
+import { OrbitalLabView } from './components/OrbitalLabView';
+import { SphereCapView } from './components/SphereCapView';
+import { SteeringCircle } from './components/SteeringCircle';
+import { SunriseSpinView } from './components/SunriseSpinView';
+import { PLACE_LABELS, RESEARCH_STATIONS } from './data/antarcticaData';
+import { EARTH_OBLIQUITY_DEG, getTodayDayOfYear } from './data/astronomy';
+import { formatLatLon } from './data/polarMath';
+import {
+  ANTARCTIC_WILDLIFE_LAWS,
+  LIVE_CAM_STATION_IDS,
+  SCOTT_AMUNDSEN_STORY,
+} from './data/polarStories';
+import { AFRICA_LABELS } from './scene/africaContext';
+import { PolarSceneController, type ProjectedLabel } from './scene/polarScene';
+import { fetchAntarcticWeather } from './services/weatherService';
+import type {
+  AppViewMode,
+  CameraPreset,
+  DockTab,
+  GlassGlobeConfig,
+  GlobeConfig,
+  LayerVisibility,
+  LiveCameraMode,
+  OrbitalConfig,
+  ProbeReading,
+  SceneConfig,
+  SelectedFeature,
+  StationWeather,
+  SunriseSpinConfig,
+  VehicleCameraMode,
+  VehicleKind,
+  VehicleTelemetry,
+  WildlifeIncident,
+} from './types';
+
+const CURRENT_MONTH = new Date().getMonth();
+const TODAY_DOY = getTodayDayOfYear();
+const NOW_UTC_HOUR = new Date().getUTCHours() + new Date().getUTCMinutes() / 60;
+const MONTH_MID_DOY = [15, 46, 74, 105, 135, 166, 196, 227, 258, 288, 319, 349];
+
+const INITIAL_CONFIG: SceneConfig = {
+  baseMode: 'topography',
+  lighting: 'polar-day',
+  layers: {
+    winds: true,
+    clouds: true,
+    isobars: false,
+    currents: true,
+    seaIce: true,
+    aurora: true,
+    contours: true,
+    graticule: true,
+    labels: true,
+    traverses: true,
+    tectonics: false,
+    icebergs: true,
+    transect: false,
+    stations: true,
+    subglacialLakes: true,
+    wildlife: true,
+    iceCores: false,
+    africaContext: true,
+    sunTerminator: false,
+  },
+  month: CURRENT_MONTH,
+  isLiveMode: true,
+  windSpeedScale: 1.0,
+  cloudOpacity: 0.42,
+  verticalExaggeration: 1.3,
+  explodeAmount: 0,
+  iceOpacity: 1.0,
+  transectAngleDeg: 110,
+  liveCamera: 'manual',
+  isPlaying: true,
+  dayOfYear: TODAY_DOY,
+  utcHour: NOW_UTC_HOUR,
+};
+
+const INITIAL_ORBITAL_CONFIG: OrbitalConfig = {
+  dayOfYear: TODAY_DOY,
+  utcHour: NOW_UTC_HOUR,
+  axialTiltDeg: EARTH_OBLIQUITY_DEG,
+  exaggerateOrbit: true,
+  showRays: true,
+  showLabels: true,
+  showMoonOrbit: true,
+  showTerminatorGuides: true,
+  showSpacetimeWell: true,
+  showHelixMotion: false,
+  isPlaying: true,
+  speedMode: 'day',
+  cameraPreset: 'overview',
+  focusStationId: 'union-glacier',
+};
+
+const INITIAL_GLOBE_CONFIG: GlobeConfig = {
+  dayOfYear: 355, // Start on Dec 21 Southern Summer so 24h Antarctic Midnight Sun pops immediately!
+  utcHour: NOW_UTC_HOUR,
+  axialTiltDeg: EARTH_OBLIQUITY_DEG,
+  viewLevel: 'overview',
+  npcId: 'union-glacier',
+  isPlaying: true,
+  spinSpeedHoursPerSec: 2.8,
+  showRays: true,
+  showSunPath: true,
+  showRings: true,
+  showLabels: true,
+};
+
+const INITIAL_SUNRISE_CONFIG: SunriseSpinConfig = {
+  dayOfYear: 355,
+  utcHour: 10.5,
+  latDeg: 48.14,
+  lonDeg: 11.58,
+  locationId: 'munich',
+  axialTiltDeg: EARTH_OBLIQUITY_DEG,
+  isPlaying: true,
+  animMode: 'year-loop',
+  spinSpeedHoursPerSec: 1.6,
+  yearLoopDaysPerSec: 28,
+  showRays: true,
+  showForces: true,
+  showComparisonArcs: true,
+  showBeamFootprint: true,
+  showMoon: true,
+  showPlanets: true,
+  showPolarisNorth: true,
+  showSouthStars: true,
+  showSunHotspot: true,
+  showAnalemma: true,
+  showClimateOverlay: false,
+  personWeightKg: 80,
+  cameraPreset: 'parallel-rays',
+};
+
+const INITIAL_GLASS_CONFIG: GlassGlobeConfig = {
+  dayOfYear: 355,
+  utcHour: NOW_UTC_HOUR,
+  mode: 'terminator',
+  isPlaying: true,
+  speedScale: 1,
+  axialTiltDeg: EARTH_OBLIQUITY_DEG,
+  showConstellations: true,
+  showSpeedLabels: true,
+  showSunRays: true,
+};
+
+const VEHICLE_CAM_MODES: { id: VehicleCameraMode; label: string; relief: number }[] = [
+  { id: 'fpv', label: 'FPV', relief: 0.85 },
+  { id: 'chase', label: 'Chase', relief: 1.3 },
+  { id: 'orbit', label: 'Orbit', relief: 1.5 },
+  { id: 'overview', label: 'Overview', relief: 2.35 },
+];
+
+const LIVE_CAM_TITLES: Record<Exclude<LiveCameraMode, 'manual'>, string> = {
+  'orbit-recon': 'Orbit Recon',
+  jetstream: 'Jetstream Chase',
+  'ridge-run': 'Transantarctic Ridge Run',
+  'station-cam': 'Station Ground Cam',
+  'vehicle-chase': 'Expedition Vehicle',
+};
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const controllerRef = useRef<PolarSceneController | null>(null);
+  const placeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const stationRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const [viewMode, setViewMode] = useState<AppViewMode>('atlas');
+  const [config, setConfig] = useState<SceneConfig>(INITIAL_CONFIG);
+  const [globeConfig, setGlobeConfig] = useState<GlobeConfig>(INITIAL_GLOBE_CONFIG);
+  const [orbitalConfig, setOrbitalConfig] = useState<OrbitalConfig>(INITIAL_ORBITAL_CONFIG);
+  const [sunriseConfig, setSunriseConfig] = useState<SunriseSpinConfig>(INITIAL_SUNRISE_CONFIG);
+  const [glassConfig, setGlassConfig] = useState<GlassGlobeConfig>(INITIAL_GLASS_CONFIG);
+  const [storyOpen, setStoryOpen] = useState(false);
+  const [liveCamsOpen, setLiveCamsOpen] = useState(false);
+  const [wildlifeCitation, setWildlifeCitation] = useState<WildlifeIncident | null>(null);
+  const [activeTab, setActiveTab] = useState<DockTab>('layers');
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [probe, setProbe] = useState<ProbeReading | null>(null);
+  const [selectedFeature, setSelectedFeature] = useState<SelectedFeature | null>(null);
+  const [weatherByStation, setWeatherByStation] = useState<Record<string, StationWeather>>({});
+  const [weatherSource, setWeatherSource] = useState<'loading' | 'live' | 'climatology'>('loading');
+  const [contextLost, setContextLost] = useState(false);
+  const latestConfigRef = useRef<SceneConfig>(INITIAL_CONFIG);
+  const viewModeRef = useRef<AppViewMode>('atlas');
+  useEffect(() => {
+    latestConfigRef.current = config;
+  }, [config]);
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+  }, [viewMode]);
+  const [vehicle, setVehicle] = useState<VehicleTelemetry>({
+    active: false,
+    kind: 'snowcat',
+    cameraMode: 'chase',
+    lat: -79.768,
+    lon: -83.262,
+    headingDeg: 45,
+    speedDisplay: '0 km/h',
+    speedValue: 0,
+    speedUnit: 'km/h',
+    altitudeM: 700,
+    zone: 'Ice Sheet',
+    distanceFromPoleKm: 1138,
+    pitchDeg: 0,
+    rollDeg: 0,
+    ambientTempC: -22,
+    nearestPenguinDistM: null,
+    wildlifeHits: 0,
+  });
+  const vehicleActiveRef = useRef(false);
+  const vehicleKindRef = useRef<VehicleKind>('snowcat');
+  const vehicleCamRef = useRef<VehicleCameraMode>('chase');
+  const selectedStationRef = useRef<string | null>(null);
+  useEffect(() => {
+    vehicleActiveRef.current = vehicle.active;
+    vehicleKindRef.current = vehicle.kind;
+    vehicleCamRef.current = vehicle.cameraMode;
+  }, [vehicle.active, vehicle.kind, vehicle.cameraMode]);
+  useEffect(() => {
+    selectedStationRef.current = selectedFeature?.kind === 'station' ? selectedFeature.id : null;
+  }, [selectedFeature]);
+
+  const handleLabelsProject = useCallback(
+    (places: ProjectedLabel[], stations: ProjectedLabel[]) => {
+      for (let i = 0; i < places.length; i++) {
+        const p = places[i];
+        const el = placeRefs.current[p.id];
+        if (!el) continue;
+        if (p.visible) {
+          el.style.opacity = '1';
+          el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+        } else {
+          el.style.opacity = '0';
+        }
+      }
+      for (let i = 0; i < stations.length; i++) {
+        const s = stations[i];
+        const el = stationRefs.current[s.id];
+        if (!el) continue;
+        if (s.visible) {
+          el.style.opacity = '1';
+          el.style.pointerEvents = 'auto';
+          el.style.transform = `translate3d(${s.x.toFixed(1)}px, ${(s.y - 10).toFixed(1)}px, 0) translate(-50%, -100%)`;
+        } else {
+          el.style.opacity = '0';
+          el.style.pointerEvents = 'none';
+        }
+      }
+    },
+    []
+  );
+
+  // Mount Three.js Polar Atlas scene when in 'atlas' mode (cleanly disposed when switching to Orbital Lab)
+  useEffect(() => {
+    if (viewMode !== 'atlas') return;
+    const container = mountRef.current;
+    if (!container) return;
+
+    const controller = new PolarSceneController(container, latestConfigRef.current, {
+      onHoverProbe: (reading) => setProbe(reading),
+      onSelectFeature: (feat) => setSelectedFeature(feat),
+      onLabelsProject: handleLabelsProject,
+      onLiveCameraCancelled: () =>
+        setConfig((prev) => (prev.liveCamera === 'manual' ? prev : { ...prev, liveCamera: 'manual' })),
+      onVehicleTelemetry: (tel) => setVehicle(tel),
+      onVehicleCameraCancelled: () =>
+        setConfig((prev) =>
+          prev.liveCamera === 'vehicle-chase' ? { ...prev, liveCamera: 'manual' } : prev
+        ),
+      onWildlifeIncident: (incident) => setWildlifeCitation(incident),
+      onContextLost: () => setContextLost(true),
+    });
+    controllerRef.current = controller;
+    if (Object.keys(weatherByStation).length > 0) {
+      controller.setLiveWeather(weatherByStation);
+    }
+
+    return () => {
+      controller.dispose();
+      controllerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, handleLabelsProject]);
+
+  useEffect(() => {
+    controllerRef.current?.applyConfig(config);
+  }, [config]);
+
+  const loadWeather = useCallback(async (month: number, tryLive: boolean) => {
+    if (!tryLive) {
+      const { getClimatologyWeather } = await import('./data/antarcticaData');
+      const map: Record<string, StationWeather> = {};
+      for (const st of RESEARCH_STATIONS) {
+        map[st.id] = getClimatologyWeather(st, month);
+      }
+      setWeatherByStation(map);
+      setWeatherSource('climatology');
+      controllerRef.current?.setLiveWeather(map);
+      return;
+    }
+
+    const res = await fetchAntarcticWeather(month);
+    setWeatherByStation(res.weatherByStation);
+    setWeatherSource(res.source);
+    controllerRef.current?.setLiveWeather(res.weatherByStation);
+  }, []);
+
+  useEffect(() => {
+    void loadWeather(config.month, config.isLiveMode);
+  }, [config.month, config.isLiveMode, loadWeather]);
+
+  useEffect(() => {
+    const mapAction = (
+      key: string
+    ): 'forward' | 'backward' | 'left' | 'right' | 'boost' | 'up' | 'down' | null => {
+      const k = key.toLowerCase();
+      if (k === 'w' || key === 'ArrowUp') return 'forward';
+      if (k === 's' || key === 'ArrowDown') return 'backward';
+      if (k === 'a' || key === 'ArrowLeft') return 'left';
+      if (k === 'd' || key === 'ArrowRight') return 'right';
+      if (key === 'Shift') return 'boost';
+      if (k === 'e') return 'up';
+      if (k === 'q') return 'down';
+      return null;
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
+      if (viewModeRef.current !== 'atlas') return;
+
+      const moveAct = mapAction(ev.key);
+      if (moveAct) {
+        if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(ev.key)) {
+          ev.preventDefault();
+        }
+        // Pressing WASD automatically spawns the expedition vehicle if not yet active
+        if (!vehicleActiveRef.current && (moveAct === 'forward' || moveAct === 'backward' || moveAct === 'left' || moveAct === 'right')) {
+          const targetSt = selectedStationRef.current
+            ? RESEARCH_STATIONS.find((s) => s.id === selectedStationRef.current)
+            : RESEARCH_STATIONS.find((s) => s.id === 'union-glacier');
+          controllerRef.current?.setVehicleActive(true, targetSt?.lat, targetSt?.lon);
+          setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase' }));
+        }
+        controllerRef.current?.setVehicleInput(moveAct, true);
+        return;
+      }
+
+      if (ev.key === 'v' || ev.key === 'V') {
+        if (!vehicleActiveRef.current) return;
+        const nextKind: VehicleKind = vehicleKindRef.current === 'snowcat' ? 'twin-otter' : 'snowcat';
+        controllerRef.current?.setVehicleKind(nextKind);
+      } else if (ev.key === 'c' || ev.key === 'C') {
+        if (!vehicleActiveRef.current) return;
+        const order: VehicleCameraMode[] = ['fpv', 'chase', 'orbit', 'overview'];
+        const idx = order.indexOf(vehicleCamRef.current);
+        const nextCam = order[(idx + 1) % order.length];
+        const preset = VEHICLE_CAM_MODES.find((m) => m.id === nextCam);
+        controllerRef.current?.setVehicleCameraMode(nextCam);
+        setConfig((prev) => ({
+          ...prev,
+          liveCamera: nextCam === 'orbit' ? 'manual' : 'vehicle-chase',
+          verticalExaggeration: preset ? preset.relief : prev.verticalExaggeration,
+        }));
+      } else if (ev.key === 'h' || ev.key === 'H') {
+        setDockCollapsed((prev) => !prev);
+      } else if (ev.key === 'r' || ev.key === 'R') {
+        controllerRef.current?.setLiveCameraMode('manual');
+        setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+        controllerRef.current?.setCameraPreset('oblique');
+      } else if (ev.key === ' ') {
+        ev.preventDefault();
+        setConfig((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
+      } else if (ev.key === 'Escape') {
+        setSelectedFeature(null);
+        controllerRef.current?.setSelectedFeature(null);
+        controllerRef.current?.setLiveCameraMode('manual');
+        setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+      }
+    };
+
+    const onKeyUp = (ev: KeyboardEvent) => {
+      const moveAct = mapAction(ev.key);
+      if (moveAct) {
+        controllerRef.current?.setVehicleInput(moveAct, false);
+      }
+    };
+
+    const onBlur = () => {
+      (['forward', 'backward', 'left', 'right', 'boost', 'up', 'down'] as const).forEach((a) =>
+        controllerRef.current?.setVehicleInput(a, false)
+      );
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  const handleUpdateConfig = useCallback((patch: Partial<SceneConfig>) => {
+    setConfig((prev) => {
+      const next = { ...prev, ...patch };
+      if (typeof patch.month === 'number' && typeof patch.dayOfYear !== 'number') {
+        next.dayOfYear = MONTH_MID_DOY[patch.month] ?? prev.dayOfYear;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleUpdateOrbitalConfig = useCallback((patch: Partial<OrbitalConfig>) => {
+    setOrbitalConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleUpdateGlobeConfig = useCallback((patch: Partial<GlobeConfig>) => {
+    setGlobeConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleUpdateSunriseConfig = useCallback((patch: Partial<SunriseSpinConfig>) => {
+    setSunriseConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleUpdateGlassConfig = useCallback((patch: Partial<GlassGlobeConfig>) => {
+    setGlassConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleOpenGlassGlobe = useCallback(() => {
+    setGlassConfig((prev) => ({
+      ...prev,
+      dayOfYear:
+        viewMode === 'globe'
+          ? globeConfig.dayOfYear
+          : viewMode === 'orbital'
+            ? orbitalConfig.dayOfYear
+            : viewMode === 'sunrise'
+              ? sunriseConfig.dayOfYear
+              : config.dayOfYear,
+    }));
+    setViewMode('glass-globe');
+  }, [viewMode, config.dayOfYear, globeConfig.dayOfYear, orbitalConfig.dayOfYear, sunriseConfig.dayOfYear]);
+
+  const handleOpenSunrise = useCallback(() => {
+    setSunriseConfig((prev) => ({
+      ...prev,
+      dayOfYear:
+        viewMode === 'globe'
+          ? globeConfig.dayOfYear
+          : viewMode === 'orbital'
+            ? orbitalConfig.dayOfYear
+            : config.dayOfYear,
+    }));
+    setViewMode('sunrise');
+  }, [viewMode, config.dayOfYear, globeConfig.dayOfYear, orbitalConfig.dayOfYear]);
+
+  const handleOpenGlobe = useCallback(() => {
+    setGlobeConfig((prev) => ({
+      ...prev,
+      dayOfYear:
+        viewMode === 'orbital'
+          ? orbitalConfig.dayOfYear
+          : viewMode === 'sunrise'
+            ? sunriseConfig.dayOfYear
+            : config.dayOfYear,
+      utcHour:
+        viewMode === 'orbital'
+          ? orbitalConfig.utcHour
+          : viewMode === 'sunrise'
+            ? sunriseConfig.utcHour
+            : config.utcHour,
+    }));
+    setViewMode('globe');
+  }, [viewMode, config.dayOfYear, config.utcHour, orbitalConfig.dayOfYear, orbitalConfig.utcHour, sunriseConfig.dayOfYear, sunriseConfig.utcHour]);
+
+  const handleOpenOrbitalLab = useCallback(() => {
+    setOrbitalConfig((prev) => ({
+      ...prev,
+      dayOfYear:
+        viewMode === 'globe'
+          ? globeConfig.dayOfYear
+          : viewMode === 'sunrise'
+            ? sunriseConfig.dayOfYear
+            : config.dayOfYear,
+      utcHour:
+        viewMode === 'globe'
+          ? globeConfig.utcHour
+          : viewMode === 'sunrise'
+            ? sunriseConfig.utcHour
+            : config.utcHour,
+      focusStationId:
+        selectedFeature?.kind === 'station' ? selectedFeature.id : prev.focusStationId,
+    }));
+    setViewMode('orbital');
+  }, [viewMode, config.dayOfYear, config.utcHour, globeConfig.dayOfYear, globeConfig.utcHour, sunriseConfig.dayOfYear, sunriseConfig.utcHour, selectedFeature]);
+
+  const handleOpenAtlas = useCallback(() => {
+    setConfig((prev) => ({
+      ...prev,
+      dayOfYear:
+        viewMode === 'globe'
+          ? globeConfig.dayOfYear
+          : viewMode === 'sunrise'
+            ? sunriseConfig.dayOfYear
+            : orbitalConfig.dayOfYear,
+      utcHour:
+        viewMode === 'globe'
+          ? globeConfig.utcHour
+          : viewMode === 'sunrise'
+            ? sunriseConfig.utcHour
+            : orbitalConfig.utcHour,
+      liveCamera: 'manual',
+    }));
+    setViewMode('atlas');
+  }, [viewMode, globeConfig.dayOfYear, globeConfig.utcHour, orbitalConfig.dayOfYear, orbitalConfig.utcHour, sunriseConfig.dayOfYear, sunriseConfig.utcHour]);
+
+  const handleToggleLayer = useCallback((key: keyof LayerVisibility) => {
+    setConfig((prev) => ({
+      ...prev,
+      layers: { ...prev.layers, [key]: !prev.layers[key] },
+    }));
+  }, []);
+
+  const handleCameraPreset = useCallback((preset: CameraPreset) => {
+    controllerRef.current?.setLiveCameraMode('manual');
+    setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+    controllerRef.current?.setCameraPreset(preset);
+  }, []);
+
+  const handleLiveCamera = useCallback((mode: LiveCameraMode) => {
+    controllerRef.current?.setLiveCameraMode(mode);
+    setConfig((prev) => ({ ...prev, liveCamera: mode }));
+  }, []);
+
+  const handleSelectStation = useCallback((stationId: string) => {
+    const st = RESEARCH_STATIONS.find((s) => s.id === stationId);
+    if (!st) return;
+    const feat: SelectedFeature = { kind: 'station', id: stationId };
+    setSelectedFeature(feat);
+    controllerRef.current?.setLiveCameraMode('manual');
+    setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+    controllerRef.current?.setSelectedFeature(feat);
+    controllerRef.current?.flyToLatLon(st.lat, st.lon);
+  }, []);
+
+  const handleEnterStationCam = useCallback((stationId: string) => {
+    const feat: SelectedFeature = { kind: 'station', id: stationId };
+    setSelectedFeature(feat);
+    controllerRef.current?.setSelectedFeature(feat);
+    controllerRef.current?.setLiveCameraMode('station-cam');
+    setConfig((prev) => ({ ...prev, liveCamera: 'station-cam' }));
+  }, []);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedFeature(null);
+    controllerRef.current?.setSelectedFeature(null);
+  }, []);
+
+  const handleFocusCoords = useCallback((lat: number, lon: number) => {
+    controllerRef.current?.setLiveCameraMode('manual');
+    setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+    controllerRef.current?.flyToLatLon(lat, lon);
+  }, []);
+
+  const handleCloseupCoords = useCallback((lat: number, lon: number) => {
+    controllerRef.current?.setLiveCameraMode('manual');
+    setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+    controllerRef.current?.flyCloseToFeature(lat, lon, 1.35);
+  }, []);
+
+  const handleResetLive = useCallback(() => {
+    const now = new Date();
+    setConfig((prev) => ({
+      ...prev,
+      month: now.getMonth(),
+      dayOfYear: getTodayDayOfYear(now),
+      utcHour: now.getUTCHours() + now.getUTCMinutes() / 60,
+      isLiveMode: true,
+    }));
+  }, []);
+
+  const handleStartVehicle = useCallback(() => {
+    const st = selectedStationRef.current
+      ? RESEARCH_STATIONS.find((s) => s.id === selectedStationRef.current)
+      : RESEARCH_STATIONS.find((s) => s.id === 'union-glacier');
+    controllerRef.current?.setVehicleActive(true, st?.lat, st?.lon);
+    setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase' }));
+  }, []);
+
+  const handleStartVehicleWithKind = useCallback((kind: VehicleKind) => {
+    const st = selectedStationRef.current
+      ? RESEARCH_STATIONS.find((s) => s.id === selectedStationRef.current)
+      : RESEARCH_STATIONS.find((s) => s.id === 'union-glacier');
+    controllerRef.current?.setVehicleKind(kind);
+    controllerRef.current?.setVehicleActive(true, st?.lat, st?.lon);
+    setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase', verticalExaggeration: 1.3 }));
+  }, []);
+
+  const handleExitVehicle = useCallback(() => {
+    controllerRef.current?.setVehicleActive(false);
+    setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+  }, []);
+
+  const handleSwitchVehicle = useCallback((kind: VehicleKind) => {
+    controllerRef.current?.setVehicleKind(kind);
+  }, []);
+
+  const handleSetVehicleCam = useCallback((mode: VehicleCameraMode) => {
+    const preset = VEHICLE_CAM_MODES.find((m) => m.id === mode);
+    controllerRef.current?.setVehicleCameraMode(mode);
+    setConfig((prev) => ({
+      ...prev,
+      liveCamera: mode === 'orbit' ? 'manual' : 'vehicle-chase',
+      verticalExaggeration: preset ? preset.relief : prev.verticalExaggeration,
+    }));
+  }, []);
+
+  const handleVehicleAnalog = useCallback((throttle: number, steer: number) => {
+    controllerRef.current?.setVehicleAnalog(throttle, steer);
+  }, []);
+
+  const handleVehicleBoost = useCallback((active: boolean) => {
+    controllerRef.current?.setVehicleInput('boost', active);
+  }, []);
+
+  const handleVehicleAltitude = useCallback((dir: 'up' | 'down', active: boolean) => {
+    controllerRef.current?.setVehicleInput(dir, active);
+  }, []);
+
+  const handleSpawnPenguins = useCallback(() => {
+    controllerRef.current?.spawnPenguinHuddleNearVehicle();
+  }, []);
+
+  const activeStation =
+    selectedFeature?.kind === 'station'
+      ? RESEARCH_STATIONS.find((s) => s.id === selectedFeature.id)
+      : undefined;
+
+  return (
+    <main className="relative w-full h-full overflow-hidden bg-[#070c15]">
+      {viewMode === 'atlas' ? (
+        <div ref={mountRef} className="w-full h-full" />
+      ) : viewMode === 'globe' ? (
+        <SphereCapView config={globeConfig} onUpdateConfig={handleUpdateGlobeConfig} />
+      ) : viewMode === 'orbital' ? (
+        <OrbitalLabView config={orbitalConfig} onUpdateConfig={handleUpdateOrbitalConfig} />
+      ) : viewMode === 'sunrise' ? (
+        <SunriseSpinView config={sunriseConfig} onUpdateConfig={handleUpdateSunriseConfig} />
+      ) : (
+        <GlassGlobeView config={glassConfig} onUpdateConfig={handleUpdateGlassConfig} />
+      )}
+
+      {/* Crisp Projected Cartographic Place-Name & Station Labels (direct DOM transforms, 60fps zero re-render) */}
+      {viewMode === 'atlas' && (
+        <div className="fixed inset-0 z-10 pointer-events-none overflow-hidden">
+          {PLACE_LABELS.map((pl) => {
+            const styleClass =
+              pl.tier === 'continent'
+                ? 'text-[11px] font-semibold tracking-[0.2em] text-slate-200/75 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]'
+                : pl.tier === 'region'
+                  ? 'text-[9.5px] font-medium tracking-[0.14em] text-sky-100/70 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
+                  : pl.tier === 'sea'
+                    ? 'text-[9.5px] italic font-medium tracking-[0.12em] text-sky-300/62 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
+                    : 'text-[9.5px] font-mono text-amber-200/82 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]';
+            return (
+              <div
+                key={pl.id}
+                ref={(el) => {
+                  placeRefs.current[pl.id] = el;
+                }}
+                style={{ opacity: 0, willChange: 'transform, opacity' }}
+                className={`absolute top-0 left-0 whitespace-nowrap transition-opacity duration-150 ${styleClass}`}
+              >
+                {pl.text}
+              </div>
+            );
+          })}
+
+          {AFRICA_LABELS.map((al) => {
+            const styleClass =
+              al.tier === 'africa-country'
+                ? 'text-[11.5px] font-semibold tracking-[0.18em] text-amber-200/92 drop-shadow-[0_1px_5px_rgba(0,0,0,0.95)]'
+                : al.tier === 'africa-city'
+                  ? 'text-[10px] font-mono font-medium text-amber-100 bg-[#1a1308]/88 border border-amber-400/50 px-1.5 py-0.5 rounded'
+                  : al.tier === 'rim-cue'
+                    ? 'text-[9.5px] font-mono text-slate-300/78 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
+                    : 'text-[9.5px] italic font-medium tracking-[0.08em] text-sky-200/78 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]';
+            return (
+              <div
+                key={al.id}
+                ref={(el) => {
+                  placeRefs.current[al.id] = el;
+                }}
+                style={{ opacity: 0, willChange: 'transform, opacity' }}
+                className={`absolute top-0 left-0 whitespace-nowrap transition-opacity duration-150 ${styleClass}`}
+              >
+                {al.text}
+              </div>
+            );
+          })}
+
+          {RESEARCH_STATIONS.map((st) => {
+            const isSel = selectedFeature?.kind === 'station' && selectedFeature.id === st.id;
+            const labelStyle = isSel
+              ? 'bg-amber-400 text-slate-950 shadow-lg'
+              : st.type === 'Camp'
+                ? 'bg-[#1a1008]/85 text-orange-200 border border-orange-400/55 hover:border-orange-300'
+                : st.type === 'Seasonal'
+                  ? 'bg-[#07111d]/80 text-sky-200 border border-sky-400/40 hover:border-sky-300'
+                  : 'bg-[#070d19]/78 text-slate-100 border border-slate-600/50 hover:border-amber-400/70 hover:text-amber-200';
+            const hasLiveCam = LIVE_CAM_STATION_IDS.has(st.id);
+            return (
+              <button
+                key={st.id}
+                type="button"
+                ref={(el) => {
+                  stationRefs.current[st.id] = el;
+                }}
+                onClick={() => handleSelectStation(st.id)}
+                title={hasLiveCam ? `${st.name} — Click for info & Live Cam` : `${st.name} — Click for info`}
+                style={{ opacity: 0, pointerEvents: 'none', willChange: 'transform, opacity' }}
+                className={`absolute top-0 left-0 whitespace-nowrap inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9.5px] font-mono font-medium cursor-pointer transition-colors ${labelStyle}`}
+              >
+                <span>{st.shortName}</span>
+                {hasLiveCam && (
+                  <span
+                    className={`inline-flex items-center gap-0.5 px-1 rounded text-[7.5px] font-bold leading-tight ${
+                      isSel
+                        ? 'bg-slate-950/20 text-slate-950'
+                        : 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                    }`}
+                  >
+                    <Video className="w-2 h-2" />
+                    CAM
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Minimal Top-Left Header */}
+      <header className="fixed top-4 left-5 z-20 pointer-events-none">
+        <div className="flex items-center gap-3 pointer-events-auto">
+          <h1 className="text-lg font-semibold tracking-tight text-slate-50 leading-tight whitespace-nowrap">
+            Quantarctica 3D
+          </h1>
+          <div className="flex items-center gap-0.5 p-0.5 rounded bg-[#09101e]/94 border border-slate-700/75">
+            <button
+              type="button"
+              onClick={handleOpenAtlas}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                viewMode === 'atlas'
+                  ? 'bg-sky-400 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Map className="w-3 h-3" />
+              Polar Atlas
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenGlobe}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                viewMode === 'globe'
+                  ? 'bg-emerald-400 text-slate-950'
+                  : 'text-emerald-200 hover:text-white'
+              }`}
+            >
+              <Globe2 className="w-3 h-3" />
+              3D Sphere & NPC
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenOrbitalLab}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                viewMode === 'orbital'
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'text-amber-200 hover:text-white'
+              }`}
+            >
+              <Orbit className="w-3 h-3" />
+              Spacetime & Orbit
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenSunrise}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                viewMode === 'sunrise'
+                  ? 'bg-rose-400 text-slate-950'
+                  : 'text-rose-200 hover:text-white'
+              }`}
+            >
+              <Sunrise className="w-3 h-3" />
+              Sunrise & Spin
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenGlassGlobe}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                viewMode === 'glass-globe'
+                  ? 'bg-cyan-400 text-slate-950'
+                  : 'text-cyan-200 hover:text-white'
+              }`}
+            >
+              <Sparkles className="w-3 h-3" />
+              Glass Globe
+            </button>
+          </div>
+        </div>
+        {viewMode === 'atlas' && (
+          <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+            South Polar Stereographic · 54°S–90°S + Southern Africa ·{' '}
+            {weatherSource === 'live'
+              ? 'Live Open-Meteo'
+              : weatherSource === 'loading'
+                ? 'Syncing weather'
+                : 'Seasonal climatology'}
+          </p>
+        )}
+
+        {viewMode === 'atlas' && !vehicle.active ? (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 pointer-events-auto">
+            <button
+              type="button"
+              onClick={() => setLiveCamsOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-600/85 hover:bg-emerald-500 text-white border border-emerald-400/60 text-[11px] font-medium shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Video className="w-3.5 h-3.5" />
+              Live Cams (16)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStartVehicleWithKind('snowcat')}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-red-600/85 hover:bg-red-500 text-white border border-red-400/60 text-[11px] font-medium shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Truck className="w-3.5 h-3.5" />
+              Drive Snowcat
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStartVehicleWithKind('twin-otter')}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0c1a2e]/92 hover:bg-slate-800 text-sky-200 border border-sky-400/45 text-[11px] font-medium shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plane className="w-3.5 h-3.5" />
+              Fly Twin Otter
+            </button>
+            <button
+              type="button"
+              onClick={() => setStoryOpen((v) => !v)}
+              className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                storyOpen
+                  ? 'bg-amber-400 text-slate-950 border-amber-300'
+                  : 'bg-[#09101e]/92 hover:bg-slate-800 text-amber-200 border-amber-400/40'
+              }`}
+            >
+              <Flag className="w-3 h-3" />
+              1911 Race
+            </button>
+          </div>
+        ) : viewMode === 'atlas' ? (
+          <div className="mt-2.5 pointer-events-auto bg-[#09101e]/95 border border-slate-700/80 rounded-lg px-2.5 py-2 shadow-2xl w-[372px]">
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchVehicle('snowcat')}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                    vehicle.kind === 'snowcat'
+                      ? 'bg-red-500 text-white'
+                      : 'bg-slate-800/80 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Truck className="w-3 h-3" />
+                  Snowcat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchVehicle('twin-otter')}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                    vehicle.kind === 'twin-otter'
+                      ? 'bg-red-500 text-white'
+                      : 'bg-slate-800/80 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Plane className="w-3 h-3" />
+                  Twin Otter
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSpawnPenguins}
+                  className="flex items-center gap-0.5 text-[10px] font-mono text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                  title="Summon 14 dancing penguins ahead of the Snowcat"
+                >
+                  <Users className="w-3 h-3" />
+                  Penguins
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExitVehicle}
+                  className="text-[10px] font-mono text-slate-400 hover:text-white underline cursor-pointer"
+                >
+                  Exit
+                </button>
+              </div>
+            </div>
+
+            {/* Integrated Camera Views & Mode-Based Terrain Relief */}
+            <div className="flex items-center justify-between gap-2 mt-1.5 pt-1.5 border-t border-slate-800">
+              <div className="flex items-center gap-1">
+                {VEHICLE_CAM_MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => handleSetVehicleCam(m.id)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-medium cursor-pointer transition-colors border whitespace-nowrap ${
+                      vehicle.cameraMode === m.id
+                        ? 'bg-sky-400 text-slate-950 border-sky-300'
+                        : 'bg-slate-900/90 text-slate-300 border-slate-700/70 hover:text-white hover:border-slate-500'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[9.5px] font-mono tabular-nums text-sky-300/90 whitespace-nowrap">
+                Relief {config.verticalExaggeration.toFixed(2)}×
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 mt-1.5 pt-1.5 border-t border-slate-800 font-mono tabular-nums text-[10.5px] text-slate-200">
+              <span className="flex items-center gap-1">
+                <Compass className="w-3 h-3 text-amber-400" />
+                {String(vehicle.headingDeg).padStart(3, '0')}°
+              </span>
+              <span className="text-sky-300">{vehicle.speedDisplay}</span>
+              <span className="text-slate-300">{vehicle.altitudeM.toLocaleString()} m</span>
+              <span className="text-slate-400 truncate">{vehicle.zone}</span>
+            </div>
+            <div className="text-[9.5px] font-mono text-slate-400 mt-1 flex items-center justify-between">
+              <span>{formatLatLon(vehicle.lat, vehicle.lon)}</span>
+              <span>
+                {vehicle.kind === 'twin-otter'
+                  ? 'Circle / WASD · Q/E alt · C view'
+                  : 'Steuerungskreis / WASD · C view'}
+              </span>
+            </div>
+          </div>
+        ) : null}
+
+        {viewMode === 'atlas' && config.liveCamera !== 'manual' && config.liveCamera !== 'vehicle-chase' && (
+          <div className="mt-2 inline-flex items-center gap-2 pointer-events-auto bg-[#09101e]/92 border border-amber-400/45 rounded px-2.5 py-1 text-[11px] font-mono text-amber-200">
+            <span>
+              {LIVE_CAM_TITLES[config.liveCamera]}
+              {config.liveCamera === 'station-cam' && activeStation
+                ? ` · ${activeStation.shortName}`
+                : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => handleLiveCamera('manual')}
+              className="text-slate-300 hover:text-white underline text-[10px] cursor-pointer"
+            >
+              Exit
+            </button>
+          </div>
+        )}
+      </header>
+
+      {viewMode === 'atlas' && vehicle.active && vehicle.cameraMode === 'fpv' && (
+        <FpvCockpitOverlay vehicle={vehicle} />
+      )}
+
+      {viewMode === 'atlas' && vehicle.active && (
+        <SteeringCircle
+          kind={vehicle.kind}
+          onAnalog={handleVehicleAnalog}
+          onBoost={handleVehicleBoost}
+          onAltitude={handleVehicleAltitude}
+        />
+      )}
+
+      {viewMode === 'atlas' && liveCamsOpen && (
+        <LiveCamGallery
+          weatherByStation={weatherByStation}
+          onClose={() => setLiveCamsOpen(false)}
+          onSelectStation={handleSelectStation}
+        />
+      )}
+
+      {viewMode === 'atlas' && wildlifeCitation && (() => {
+        const law = ANTARCTIC_WILDLIFE_LAWS[wildlifeCitation.lawIndex % ANTARCTIC_WILDLIFE_LAWS.length];
+        return (
+          <div className="fixed top-[84px] left-1/2 -translate-x-1/2 z-40 w-[400px] max-w-[92vw] rounded-lg border-2 border-red-500/80 bg-[#1a080c]/96 p-3.5 shadow-2xl pointer-events-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-wider text-red-300">
+                <Scale className="w-3.5 h-3.5 text-amber-400" />
+                Antarctic Treaty Violation #{wildlifeCitation.count}
+              </div>
+              <button
+                type="button"
+                onClick={() => setWildlifeCitation(null)}
+                aria-label="Dismiss wildlife citation"
+                className="text-slate-400 hover:text-white p-0.5 rounded hover:bg-red-950 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="text-sm font-semibold text-white mt-1">
+              Struck {wildlifeCitation.targetName} — Harmful Interference!
+            </div>
+            <div className="mt-1.5 rounded bg-red-950/75 border border-red-500/40 px-2 py-1.5 text-[10px] font-mono text-amber-200 flex items-center justify-between">
+              <span>Est. Civil/Criminal Fine: ${wildlifeCitation.estimatedFineUsd.toLocaleString()}+</span>
+              <span className="text-red-300">Up to 1 Yr Jail</span>
+            </div>
+            <div className="mt-2 space-y-1 text-[10.5px] leading-snug text-slate-200">
+              <div className="font-semibold text-amber-300">
+                {law.statute} · <span className="font-mono text-[9.5px]">{law.article}</span>
+              </div>
+              <p>{law.summary}</p>
+              <div className="text-[9.5px] font-mono text-emerald-300">
+                Rule: {law.minDistance}
+              </div>
+              <div className="text-[9.5px] text-red-200/90">
+                Penalty: {law.penalty}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {viewMode === 'atlas' && storyOpen && (
+        <div className="fixed top-[126px] left-5 z-30 w-[356px] max-h-[72vh] overflow-y-auto bg-[#09101e]/96 border border-amber-400/45 rounded-lg p-3.5 shadow-2xl pointer-events-auto">
+          <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-800">
+            <div>
+              <div className="text-[9.5px] font-mono uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                <Flag className="w-3 h-3" />
+                Polar History
+              </div>
+              <h2 className="text-sm font-semibold text-slate-50 mt-0.5">
+                {SCOTT_AMUNDSEN_STORY.title}
+              </h2>
+              <p className="text-[10.5px] text-slate-400">{SCOTT_AMUNDSEN_STORY.subtitle}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStoryOpen(false)}
+              aria-label="Close expedition story"
+              className="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="mt-2.5 space-y-2.5">
+            {SCOTT_AMUNDSEN_STORY.teams.map((t) => (
+              <div
+                key={t.name}
+                className="rounded border border-slate-700/75 bg-slate-900/65 p-2.5 text-[10.5px]"
+                style={{ borderLeftColor: t.accent, borderLeftWidth: 3 }}
+              >
+                <div className="font-semibold text-slate-100">{t.name}</div>
+                <div className="font-mono text-[9.5px] mt-0.5" style={{ color: t.accent }}>
+                  {t.date}
+                </div>
+                <div className="text-slate-300 mt-1 space-y-0.5 leading-snug">
+                  <div>
+                    <span className="text-slate-400">Base:</span> {t.base}
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Route:</span> {t.route}
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Gear:</span> {t.transport}
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Outcome:</span> {t.outcome}
+                  </div>
+                  <div className="pt-0.5 text-slate-200 italic">{t.keyTip}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {viewMode === 'atlas' && (
+        <>
+          <InspectorCard
+            baseMode={config.baseMode}
+            selectedFeature={selectedFeature}
+            probe={probe}
+            weatherByStation={weatherByStation}
+            onClearSelection={handleClearSelection}
+            onFocusCoords={handleFocusCoords}
+            onCloseupCoords={handleCloseupCoords}
+            onEnterStationCam={handleEnterStationCam}
+          />
+
+          {!(vehicle.active && vehicle.cameraMode === 'fpv') && (
+            <ControlDock
+              config={config}
+              activeTab={activeTab}
+              collapsed={dockCollapsed}
+              onTabChange={setActiveTab}
+              onToggleCollapse={() => setDockCollapsed((p) => !p)}
+              onUpdateConfig={handleUpdateConfig}
+              onToggleLayer={handleToggleLayer}
+              onCameraPreset={handleCameraPreset}
+              onLiveCamera={handleLiveCamera}
+              onSelectStation={handleSelectStation}
+              onStartVehicle={handleStartVehicle}
+              onOpenOrbitalLab={handleOpenOrbitalLab}
+              onResetLive={handleResetLive}
+            />
+          )}
+        </>
+      )}
+
+      {contextLost && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#070c15]/95 text-center p-6">
+          <div className="max-w-sm border border-slate-700 rounded-lg bg-[#0d1626] p-6">
+            <h2 className="text-base font-semibold text-slate-100">WebGL context interrupted</h2>
+            <p className="text-xs text-slate-400 mt-2">
+              The graphics driver paused the 3D viewport. Reload to restore the polar atlas.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="mt-4 px-4 py-1.5 rounded bg-sky-500 text-slate-950 text-xs font-medium cursor-pointer"
+            >
+              Reload Atlas
+            </button>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}
