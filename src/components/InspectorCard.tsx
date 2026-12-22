@@ -143,9 +143,10 @@ export function InspectorCard({
               type="button"
               onClick={onClearSelection}
               aria-label="Close station details"
-              className="text-slate-400 hover:text-slate-100 p-1 rounded hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0"
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold shadow-sm border border-red-400 transition-all active:scale-95 cursor-pointer shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
+              <span>Close</span>
             </button>
           </div>
           <p className="text-[10px] font-mono tabular-nums text-slate-400 mt-1">
@@ -252,9 +253,10 @@ export function InspectorCard({
               type="button"
               onClick={onClearSelection}
               aria-label="Close lake details"
-              className="text-slate-400 hover:text-slate-100 p-1 rounded hover:bg-slate-800/80 cursor-pointer"
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold shadow-sm border border-red-400 transition-all active:scale-95 cursor-pointer shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
+              <span>Close</span>
             </button>
           </div>
           <p className="text-[10px] font-mono tabular-nums text-slate-400 mt-1">
@@ -306,9 +308,10 @@ export function InspectorCard({
               type="button"
               onClick={onClearSelection}
               aria-label="Close iceberg details"
-              className="text-slate-400 hover:text-slate-100 p-1 rounded hover:bg-slate-800/80 cursor-pointer"
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold shadow-sm border border-red-400 transition-all active:scale-95 cursor-pointer shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
+              <span>Close</span>
             </button>
           </div>
           <p className="text-[10px] font-mono tabular-nums text-slate-400 mt-1">
@@ -353,9 +356,10 @@ export function InspectorCard({
               type="button"
               onClick={onClearSelection}
               aria-label="Close wildlife details"
-              className="text-slate-400 hover:text-slate-100 p-1 rounded hover:bg-slate-800/80 cursor-pointer"
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold shadow-sm border border-red-400 transition-all active:scale-95 cursor-pointer shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
+              <span>Close</span>
             </button>
           </div>
           <p className="text-[10px] font-mono tabular-nums text-slate-400 mt-1">
@@ -429,9 +433,10 @@ export function InspectorCard({
             type="button"
             onClick={onClearSelection}
             aria-label="Close ice core details"
-            className="text-slate-400 hover:text-slate-100 p-1 rounded hover:bg-slate-800/80 cursor-pointer"
+            className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold shadow-sm border border-red-400 transition-all active:scale-95 cursor-pointer shrink-0"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3 h-3" />
+            <span>Close</span>
           </button>
         </div>
         <p className="text-[10px] font-mono tabular-nums text-slate-400 mt-1">

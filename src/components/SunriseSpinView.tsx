@@ -48,10 +48,10 @@ const SEASON_PRESETS: Array<{ day: number; label: string; sub: string }> = [
 ];
 
 const CAMERA_PRESETS: Array<{ id: SunriseSpinCameraPreset; label: string }> = [
+  { id: 'gyro-horizon', label: 'Sun-Plane Gyro' },
+  { id: 'horizon-cam', label: 'Horizon Eye' },
   { id: 'parallel-rays', label: 'Parallel Rays' },
   { id: 'spin-axis', label: 'Spin Axis' },
-  { id: 'horizon-cam', label: 'Horizon Eye' },
-  { id: 'gyro-horizon', label: 'Sun-Plane Gyro' },
   { id: 'north-polaris', label: 'Polaris' },
   { id: 'south-crux', label: 'Crux' },
   { id: 'analemma-view', label: 'Analemma' },
@@ -479,7 +479,7 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
                 onClick={() => controllerRef.current?.focusCelestialBody('moon')}
                 className="px-2 py-0.5 rounded bg-slate-700/50 hover:bg-slate-600/70 text-slate-100 cursor-pointer whitespace-nowrap"
               >
-                Moon (Tycho)
+                Moon (Far Side / Tycho)
               </button>
             )}
             <span className="px-1.5 text-[9.5px] text-emerald-300 whitespace-nowrap">
@@ -1018,10 +1018,23 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
           <button
             type="button"
             onClick={() => onUpdateConfig({ isPlaying: !config.isPlaying })}
-            className="flex items-center gap-1 px-2 py-1 rounded bg-emerald-500/85 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-[11px] font-bold shadow-md border cursor-pointer whitespace-nowrap transition-all active:scale-95 ${
+              config.isPlaying
+                ? 'bg-rose-500 hover:bg-rose-400 text-white border-rose-300 shadow-rose-500/30'
+                : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 border-emerald-200 shadow-emerald-500/30'
+            }`}
           >
-            {config.isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-            {config.isPlaying ? 'Pause' : 'Play'}
+            {config.isPlaying ? (
+              <>
+                <Pause className="w-3 h-3 fill-current" />
+                <span>Stop</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3 h-3 fill-current" />
+                <span>Play</span>
+              </>
+            )}
           </button>
 
           {/* Daily Spin vs 1-Year Loop toggle */}
@@ -1079,15 +1092,15 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
             type="button"
             onClick={() =>
               onUpdateConfig({
-                dayOfYear: 355,
+                dayOfYear: 172,
                 axialTiltDeg: EARTH_OBLIQUITY_DEG,
                 cameraPreset: 'parallel-rays',
-                animMode: 'year-loop',
+                animMode: 'day',
                 isPlaying: true,
               })
             }
             className="p-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-300 cursor-pointer"
-            title="Reset animation"
+            title="Reset animation to Jun 21 Day Loop"
           >
             <RotateCcw className="w-3 h-3" />
           </button>

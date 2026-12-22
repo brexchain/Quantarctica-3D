@@ -60,9 +60,10 @@ export function LiveCamGallery({ weatherByStation, onClose, onSelectStation }: L
               type="button"
               onClick={onClose}
               aria-label="Close live cams gallery"
-              className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-red-600 hover:bg-red-500 text-white text-xs font-bold shadow border border-red-400 transition-all active:scale-95 cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <X className="w-3.5 h-3.5" />
+              <span>Exit Gallery</span>
             </button>
           </div>
         </div>

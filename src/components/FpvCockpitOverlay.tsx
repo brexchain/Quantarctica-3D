@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   BatteryCharging,
   Compass,
+  LogOut,
   Navigation,
   Scale,
   Snowflake,
@@ -14,6 +15,7 @@ import type { VehicleTelemetry } from '../types';
 
 interface FpvCockpitOverlayProps {
   vehicle: VehicleTelemetry;
+  onExit?: () => void;
 }
 
 const COMPASS_LABELS: Record<number, string> = {
@@ -159,7 +161,7 @@ function CompassRoseGauge({
   );
 }
 
-export function FpvCockpitOverlay({ vehicle }: FpvCockpitOverlayProps) {
+export function FpvCockpitOverlay({ vehicle, onExit }: FpvCockpitOverlayProps) {
   const isAir = vehicle.kind === 'twin-otter';
   const accent = isAir ? '#34d399' : '#fbbf24';
   const maxGauge = isAir ? 220 : 75;
@@ -200,6 +202,21 @@ export function FpvCockpitOverlay({ vehicle }: FpvCockpitOverlayProps) {
           </span>
         </div>
       </div>
+
+      {/* Prominent Red Exit Button in Cockpit */}
+      {onExit && (
+        <div className="absolute top-3 right-4 z-20 pointer-events-auto">
+          <button
+            type="button"
+            onClick={onExit}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold text-xs shadow-xl shadow-red-600/40 border border-red-300 transition-all active:scale-95 cursor-pointer"
+            title="Exit Cockpit and return to Polar Atlas"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Exit {isAir ? 'Flight' : 'Snowcat'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Angled Left & Right Cab A-Pillars + Dashboard Hood Sill */}
       <svg

@@ -939,8 +939,14 @@ export class SunriseSpinController {
           vec3 n = normalize(vWorldNormal);
           float ndl = dot(n, normalize(uSunDir));
           float dayFactor = smoothstep(-0.14, 0.22, ndl);
-          vec3 dayCol = texture2D(uDayMap, vUv).rgb * (0.35 + 0.92 * max(0.0, ndl));
-          vec3 nightCol = texture2D(uNightMap, vUv).rgb * 1.35 + vec3(0.018, 0.032, 0.068);
+          vec3 rawDay = texture2D(uDayMap, vUv).rgb;
+          vec3 dayCol = rawDay * (0.35 + 0.92 * max(0.0, ndl));
+
+          // Earth at night: continents remain dimly visible with nocturnal earthshine & starlight
+          // so user can easily identify which continents are having night right now!
+          vec3 nightMapCol = texture2D(uNightMap, vUv).rgb;
+          vec3 nightContinents = rawDay * vec3(0.20, 0.26, 0.38);
+          vec3 nightCol = nightContinents + nightMapCol * 1.55 + vec3(0.012, 0.018, 0.032);
 
           // Seasonal Ice/Snow & Temperature Heatmap driven by subsolar latitude!
           if (uClimateMix > 0.01) {
@@ -957,7 +963,7 @@ export class SunriseSpinController {
             float snowIce = max(winterNorth, winterSouth);
             vec3 climateCol = mix(heatCol, vec3(0.88, 0.95, 1.0), snowIce * 0.86);
             dayCol = mix(dayCol, climateCol * (0.45 + 0.75 * max(0.0, ndl)), uClimateMix * 0.72);
-            nightCol = mix(nightCol, climateCol * 0.22, uClimateMix * 0.45);
+            nightCol = mix(nightCol, climateCol * 0.24, uClimateMix * 0.45);
           }
 
           vec3 col = mix(nightCol, dayCol, dayFactor);
@@ -1206,9 +1212,29 @@ export class SunriseSpinController {
         emissiveIntensity: 0.32,
       })
     );
-    const moonLbl = makeTextSprite('MOON · Tycho Crater', '#cbd5e1', 0.19);
-    moonLbl.position.set(0, 0.62, 0);
-    this.moonMesh.add(moonLbl);
+    // Far Side label on space-facing hemisphere (subtle & compact)
+    const farSideLbl = makeTextSprite('MOON · Far Side', '#94a3b8', 0.088);
+    farSideLbl.position.set(-0.46, 0.32, 0);
+    this.moonMesh.add(farSideLbl);
+
+    // Tycho Crater target ring & label on Earth-facing Near Side southern highlands (43.3°S, 11.2°W)
+    const tychoMarker = new THREE.Mesh(
+      new THREE.RingGeometry(0.012, 0.024, 16),
+      new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+      })
+    );
+    tychoMarker.position.set(0.305, -0.285, 0.048);
+    tychoMarker.lookAt(0.305 * 2, -0.285 * 2, 0.048 * 2);
+    this.moonMesh.add(tychoMarker);
+
+    const tychoLbl = makeTextSprite('Tycho Crater (43°S Near Side)', '#e2e8f0', 0.074);
+    tychoLbl.position.set(0.34, -0.36, 0.05);
+    this.moonMesh.add(tychoLbl);
+
     this.moonOrbitTilt.add(this.moonMesh);
     this.moonGroup.add(this.moonOrbitTilt);
     this.scene.add(this.moonGroup);
@@ -1574,8 +1600,8 @@ export class SunriseSpinController {
     if (this.config.showMoon) {
       const ma = orb.moonPhaseRad;
       this.moonMesh.position.set(Math.cos(ma) * 3.65, 0, Math.sin(ma) * 3.65);
-      // Orient Moon near-side (Mare + Tycho ray crater) cleanly toward Earth/camera
-      this.moonMesh.rotation.y = Math.PI * 0.52 - ma;
+      // Tidally lock Moon so Near-Side (+X Tycho crater & maria) strictly faces Earth (0,0,0)
+      this.moonMesh.rotation.y = Math.PI - ma;
       if (this.focusBody === 'moon' && !this.userDragging && this.cameraLockedToPreset) {
         this.moonMesh.getWorldPosition(_tmpV);
         _tgtGoal.copy(_tmpV);

@@ -232,10 +232,23 @@ export function SphereCapView({ config, onUpdateConfig }: SphereCapViewProps) {
               <button
                 type="button"
                 onClick={() => onUpdateConfig({ isPlaying: !config.isPlaying })}
-                className="flex items-center gap-1 px-3 py-1 rounded text-[11px] font-semibold bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer whitespace-nowrap"
+                className={`flex items-center gap-1.5 px-3.5 py-1 rounded-md text-[11px] font-bold shadow-md border cursor-pointer whitespace-nowrap transition-all active:scale-95 ${
+                  config.isPlaying
+                    ? 'bg-rose-500 hover:bg-rose-400 text-white border-rose-300 shadow-rose-500/30'
+                    : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 border-emerald-200 shadow-emerald-500/30'
+                }`}
               >
-                {config.isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                {config.isPlaying ? 'Pause Spin' : 'Spin Earth'}
+                {config.isPlaying ? (
+                  <>
+                    <Pause className="w-3 h-3 fill-current" />
+                    <span>Stop</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>Play</span>
+                  </>
+                )}
               </button>
             </div>
           </div>

@@ -186,13 +186,92 @@ export function createEarthTextures(maxAnisotropy: number): {
   ctx.lineWidth = 1.6;
   ctx.stroke();
 
-  // Night city lights map
+  // Night map: dimly visible landmasses and shorelines in earthshine/starlight + city lights
   const nightCanvas = document.createElement('canvas');
   nightCanvas.width = w;
   nightCanvas.height = h;
   const nctx = nightCanvas.getContext('2d')!;
-  nctx.fillStyle = '#03060d';
+  // Deep nocturnal ocean base
+  nctx.fillStyle = '#040a16';
   nctx.fillRect(0, 0, w, h);
+
+  // Subtle nocturnal graticule
+  nctx.strokeStyle = 'rgba(70, 110, 155, 0.08)';
+  nctx.lineWidth = 1;
+  for (let lon = -180; lon <= 180; lon += 30) {
+    const x = ((lon + 180) / 360) * w;
+    nctx.beginPath();
+    nctx.moveTo(x, 0);
+    nctx.lineTo(x, h);
+    nctx.stroke();
+  }
+  for (let lat = -60; lat <= 60; lat += 30) {
+    const y = ((90 - lat) / 180) * h;
+    nctx.beginPath();
+    nctx.moveTo(0, y);
+    nctx.lineTo(w, y);
+    nctx.stroke();
+  }
+
+  // Draw nocturnal continents with delicate earthshine fill and crisp shorelines
+  const drawNightLand = (poly: Array<[number, number]>, fill = '#162334', stroke = 'rgba(125, 211, 252, 0.42)') => {
+    polyToCanvas(nctx, poly, w, h);
+    nctx.fillStyle = fill;
+    nctx.fill();
+    nctx.strokeStyle = stroke;
+    nctx.lineWidth = 1.3;
+    nctx.stroke();
+  };
+
+  drawNightLand(NORTH_AMERICA, '#142232', 'rgba(125, 211, 252, 0.45)');
+  drawNightLand(GREENLAND, '#1e3248', 'rgba(186, 230, 253, 0.55)');
+  drawNightLand(SOUTH_AMERICA, '#132130', 'rgba(125, 211, 252, 0.45)');
+  drawNightLand(EUROPE, '#152434', 'rgba(125, 211, 252, 0.45)');
+  drawNightLand(UK, '#152434', 'rgba(125, 211, 252, 0.45)');
+  drawNightLand(ASIA, '#162536', 'rgba(125, 211, 252, 0.45)');
+  drawNightLand(JAPAN, '#142232', 'rgba(125, 211, 252, 0.45)');
+  drawNightLand(AFRICA, '#1c2838', 'rgba(147, 197, 253, 0.45)');
+  drawNightLand(MADAGASCAR, '#172535', 'rgba(125, 211, 252, 0.45)');
+  drawNightLand(AUSTRALIA, '#1b2636', 'rgba(147, 197, 253, 0.45)');
+  drawNightLand(NZ, '#142232', 'rgba(125, 211, 252, 0.45)');
+
+  // Nocturnal desert tone hint (Sahara & Arabian peninsula)
+  nctx.fillStyle = 'rgba(48, 44, 34, 0.65)';
+  nctx.beginPath();
+  nctx.ellipse(((15 + 180) / 360) * w, ((90 - 23) / 180) * h, 72, 24, 0, 0, Math.PI * 2);
+  nctx.fill();
+
+  // Highlight South Africa at night with soft golden border
+  polyToCanvas(nctx, saBox, w, h);
+  nctx.fillStyle = 'rgba(42, 36, 26, 0.85)';
+  nctx.fill();
+  nctx.strokeStyle = 'rgba(251, 191, 36, 0.6)';
+  nctx.lineWidth = 1.6;
+  nctx.stroke();
+
+  // Antarctica at night: distinctive pale blue-ice sheet
+  nctx.beginPath();
+  nctx.moveTo(0, h);
+  for (let lon = -180; lon <= 180; lon += 4) {
+    const x = ((lon + 180) / 360) * w;
+    let edgeLat = -69.5 + Math.sin((lon * Math.PI) / 45) * 2.2;
+    if (lon > -72 && lon < -54) edgeLat = -63.0;
+    else if (lon > -54 && lon < -30) edgeLat = -77.5;
+    else if (lon > 158 || lon < -150) edgeLat = -77.5;
+    const y = ((90 - edgeLat) / 180) * h;
+    nctx.lineTo(x, y);
+  }
+  nctx.lineTo(w, h);
+  nctx.closePath();
+  const nIceGrad = nctx.createLinearGradient(0, ((90 + 62) / 180) * h, 0, h);
+  nIceGrad.addColorStop(0, '#1c3048');
+  nIceGrad.addColorStop(0.5, '#264262');
+  nIceGrad.addColorStop(1, '#33557a');
+  nctx.fillStyle = nIceGrad;
+  nctx.fill();
+  nctx.strokeStyle = 'rgba(186, 230, 253, 0.65)';
+  nctx.lineWidth = 1.5;
+  nctx.stroke();
 
   const cities: Array<[number, number, number]> = [
     [51.5, -0.1, 3.8], [48.8, 2.3, 3.4], [40.7, -74, 4.4], [34.0, -118.2, 3.8],

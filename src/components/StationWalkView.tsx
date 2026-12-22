@@ -8,6 +8,7 @@ import {
   Footprints,
   Glasses,
   Grid,
+  LogOut,
   MapPin,
   RotateCcw,
   Search,
@@ -38,6 +39,7 @@ interface StationWalkViewProps {
   onSelectStation: (stationId: WalkStationId) => void;
   weatherByStation?: Record<string, StationWeather>;
   onContextLost?: () => void;
+  onExit?: () => void;
 }
 
 const QUICK_STATION_IDS: WalkStationId[] = [
@@ -71,6 +73,7 @@ export function StationWalkView({
   onSelectStation,
   weatherByStation,
   onContextLost,
+  onExit,
 }: StationWalkViewProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<StationWalkSceneController | null>(null);
@@ -208,6 +211,17 @@ export function StationWalkView({
               <Compass className="w-3 h-3" />
               {bearingLabel}
             </span>
+            {onExit && (
+              <button
+                type="button"
+                onClick={onExit}
+                className="flex items-center gap-1 px-2.5 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold shadow-md border border-red-400 transition-all active:scale-95 cursor-pointer ml-1"
+                title="Exit Station Walk and return to Polar Atlas"
+              >
+                <LogOut className="w-3 h-3" />
+                <span>Exit Walk</span>
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-3 text-[10px] text-slate-400 mt-1">
             <span>
@@ -263,9 +277,10 @@ export function StationWalkView({
                 type="button"
                 onClick={() => controllerRef.current?.clearSelectedLandmark()}
                 aria-label="Close structure details"
-                className="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 cursor-pointer shrink-0"
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold shadow-sm border border-red-400 cursor-pointer shrink-0 transition-all active:scale-95"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3 h-3" />
+                <span>Close</span>
               </button>
             </div>
 

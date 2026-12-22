@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Camera,
   ChevronDown,
   ChevronUp,
   Layers,
@@ -196,18 +197,33 @@ export function ControlDock({
               type="button"
               onClick={() => onUpdateConfig({ isPlaying: !config.isPlaying })}
               title={config.isPlaying ? 'Pause simulation (Space)' : 'Resume simulation (Space)'}
-              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-700/80 transition-colors whitespace-nowrap cursor-pointer"
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-[11px] font-bold shadow-md border transition-all whitespace-nowrap cursor-pointer active:scale-95 ${
+                config.isPlaying
+                  ? 'bg-rose-500 hover:bg-rose-400 text-white border-rose-300 shadow-rose-500/30'
+                  : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 border-emerald-200 shadow-emerald-500/30'
+              }`}
             >
-              {config.isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-              {config.isPlaying ? 'Live' : 'Paused'}
+              {config.isPlaying ? (
+                <>
+                  <Pause className="w-3 h-3 fill-current" />
+                  <span>Stop Live</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3 h-3 fill-current" />
+                  <span>Play Live</span>
+                </>
+              )}
             </button>
             <button
               type="button"
               onClick={() => onCameraPreset('oblique')}
-              title="Reset camera (R)"
-              className="p-1.5 rounded text-slate-400 hover:text-white bg-slate-800/70 hover:bg-slate-700/80 transition-colors cursor-pointer"
+              title="Reset camera view to oblique (R)"
+              aria-label="Reset camera view"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold text-slate-200 hover:text-white bg-slate-800/90 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer"
             >
-              <RotateCcw className="w-3 h-3" />
+              <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>Camera</span>
             </button>
           </div>
         </div>

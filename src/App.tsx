@@ -9,6 +9,7 @@ import {
   Flag,
   Footprints,
   Globe2,
+  LogOut,
   Map,
   Orbit,
   Plane,
@@ -139,14 +140,14 @@ const INITIAL_GLOBE_CONFIG: GlobeConfig = {
 };
 
 const INITIAL_SUNRISE_CONFIG: SunriseSpinConfig = {
-  dayOfYear: 355,
-  utcHour: 10.5,
+  dayOfYear: 172, // Jun 21 Solstice preset
+  utcHour: 4.32,  // ~04:19 UTC
   latDeg: 48.14,
   lonDeg: 11.58,
   locationId: 'munich',
   axialTiltDeg: EARTH_OBLIQUITY_DEG,
   isPlaying: true,
-  animMode: 'year-loop',
+  animMode: 'day', // Day loop
   spinSpeedHoursPerSec: 1.6,
   yearLoopDaysPerSec: 28,
   showRays: true,
@@ -161,7 +162,7 @@ const INITIAL_SUNRISE_CONFIG: SunriseSpinConfig = {
   showAnalemma: true,
   showClimateOverlay: false,
   personWeightKg: 80,
-  cameraPreset: 'parallel-rays',
+  cameraPreset: 'gyro-horizon',
   horizonAzimuthDeg: 90,
   horizonFollowSun: true,
 };
@@ -494,17 +495,8 @@ export default function App() {
   }, [viewMode, config.dayOfYear, globeConfig.dayOfYear, orbitalConfig.dayOfYear, sunriseConfig.dayOfYear]);
 
   const handleOpenSunrise = useCallback(() => {
-    setSunriseConfig((prev) => ({
-      ...prev,
-      dayOfYear:
-        viewMode === 'globe'
-          ? globeConfig.dayOfYear
-          : viewMode === 'orbital'
-            ? orbitalConfig.dayOfYear
-            : config.dayOfYear,
-    }));
     setViewMode('sunrise');
-  }, [viewMode, config.dayOfYear, globeConfig.dayOfYear, orbitalConfig.dayOfYear]);
+  }, []);
 
   const handleOpenGlobe = useCallback(() => {
     setGlobeConfig((prev) => ({
@@ -713,6 +705,7 @@ export default function App() {
           onSelectStation={setWalkStationId}
           weatherByStation={weatherByStation}
           onContextLost={() => setContextLost(true)}
+          onExit={handleOpenAtlas}
         />
       ) : (
         <GlassGlobeView config={glassConfig} onUpdateConfig={handleUpdateGlassConfig} />
@@ -943,14 +936,19 @@ export default function App() {
           <div className="mt-2.5 pointer-events-auto bg-[#09101e]/94 border border-slate-700/80 rounded-lg p-2 shadow-2xl w-[186px] flex flex-col gap-2">
             {/* Vertical Vehicle Selector */}
             <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-[9px] font-mono uppercase tracking-wider text-slate-400 px-0.5">
-                <span>Vehicle</span>
+              <div className="flex items-center justify-between text-[9.5px] font-mono uppercase tracking-wider text-slate-300 px-0.5 pb-1 border-b border-slate-800">
+                <span className="font-semibold text-amber-300 flex items-center gap-1">
+                  <Truck className="w-3 h-3 text-red-400" />
+                  Vehicle Active
+                </span>
                 <button
                   type="button"
                   onClick={handleExitVehicle}
-                  className="text-slate-400 hover:text-white underline cursor-pointer normal-case"
+                  className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 hover:bg-red-500 text-white font-bold text-[10.5px] shadow-md border border-red-400/80 transition-all active:scale-95 cursor-pointer normal-case tracking-normal"
+                  title="Exit Snowcat / Flight simulation and return to Polar Atlas"
                 >
-                  Exit
+                  <LogOut className="w-3 h-3" />
+                  <span>Exit</span>
                 </button>
               </div>
               <button
@@ -1062,12 +1060,22 @@ export default function App() {
                   {vehicle.kind === 'twin-otter' ? 'WASD · Q/E alt · C view' : 'WASD / Wheel · C view'}
                 </div>
               </div>
+
+              <button
+                type="button"
+                onClick={handleExitVehicle}
+                className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md bg-red-600 hover:bg-red-500 text-white font-bold text-[11px] shadow-md border border-red-400 transition-all active:scale-95 cursor-pointer mt-1"
+                title="Exit vehicle simulation and return to Polar Atlas"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Exit {vehicle.kind === 'twin-otter' ? 'Twin Otter' : 'Snowcat'}</span>
+              </button>
             </div>
           </div>
         ) : null}
 
         {viewMode === 'atlas' && config.liveCamera !== 'manual' && config.liveCamera !== 'vehicle-chase' && (
-          <div className="mt-2 inline-flex items-center gap-2 pointer-events-auto bg-[#09101e]/92 border border-amber-400/45 rounded px-2.5 py-1 text-[11px] font-mono text-amber-200">
+          <div className="mt-2 inline-flex items-center gap-2.5 pointer-events-auto bg-[#09101e]/94 border border-amber-400/50 rounded-lg px-3 py-1 text-[11px] font-mono text-amber-200 shadow-xl">
             <span>
               {LIVE_CAM_TITLES[config.liveCamera]}
               {config.liveCamera === 'station-cam' && activeStation
@@ -1077,16 +1085,18 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleLiveCamera('manual')}
-              className="text-slate-300 hover:text-white underline text-[10px] cursor-pointer"
+              className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 hover:bg-red-500 text-white font-bold text-[10.5px] shadow border border-red-400 transition-all active:scale-95 cursor-pointer normal-case"
+              title="Exit live camera and return to manual navigation"
             >
-              Exit
+              <LogOut className="w-3 h-3" />
+              <span>Exit Cam</span>
             </button>
           </div>
         )}
       </header>
 
       {viewMode === 'atlas' && vehicle.active && vehicle.cameraMode === 'fpv' && (
-        <FpvCockpitOverlay vehicle={vehicle} />
+        <FpvCockpitOverlay vehicle={vehicle} onExit={handleExitVehicle} />
       )}
 
       {viewMode === 'atlas' && vehicle.active && (
@@ -1164,9 +1174,10 @@ export default function App() {
               type="button"
               onClick={() => setStoryOpen(false)}
               aria-label="Close expedition story"
-              className="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 cursor-pointer"
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 text-white text-[10.5px] font-bold shadow border border-red-400 transition-all active:scale-95 cursor-pointer shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
+              <span>Close</span>
             </button>
           </div>
           <div className="mt-2.5 space-y-2.5">
