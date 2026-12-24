@@ -166,6 +166,22 @@ const GRAVITY_RAMP: Array<[number, RGB]> = [
   [1.0, [196, 44, 52]],
 ];
 
+const INFRAGREEN_BATHY_RAMP: Array<[number, RGB]> = [
+  [0.0, [2, 14, 9]],
+  [0.28, [4, 28, 16]],
+  [0.55, [8, 52, 30]],
+  [0.8, [14, 92, 52]],
+  [1.0, [26, 140, 78]],
+];
+
+const INFRAGREEN_ICE_RAMP: Array<[number, RGB]> = [
+  [0.0, [16, 88, 50]],
+  [0.2, [26, 142, 74]],
+  [0.45, [48, 198, 98]],
+  [0.72, [126, 234, 128]],
+  [1.0, [220, 252, 231]],
+];
+
 /**
  * Generate razor-sharp tangent-space normal map & calibrated roughness map
  * adding geological strata, alpine ridge micro-detail, sastrugi snow ripples,
@@ -387,6 +403,47 @@ export function createSurfaceTexture(
         if (!isLand && !isShelf && !isIsland) {
           rgb = [Math.round(rgb[0] * 0.76), Math.round(rgb[1] * 0.78), Math.round(rgb[2] * 0.82)];
         }
+      } else if (mode === 'infragreen') {
+        if (isLand) {
+          if (isRock) {
+            // Crisp dark-obsidian outcrops contrasting sharply against phosphor snow
+            const rockT = smoothstep(400, 4200, bedM);
+            rgb = [
+              Math.round(lerp(8, 28, rockT) + grain * 45),
+              Math.round(lerp(24, 62, rockT) + grain * 75),
+              Math.round(lerp(15, 36, rockT) + grain * 48),
+            ];
+          } else {
+            rgb = sampleRamp(iceM / 4100, INFRAGREEN_ICE_RAMP);
+            // Subtle luminous phosphor highlight along fast ice streams
+            const flowGlow = smoothstep(220, 2200, vel) * 0.34;
+            const sastrugi = (fbm2D(x * 11, z * 11, 2) * 0.5 + 0.5) * 0.08;
+            rgb = [
+              clamp(Math.round(lerp(rgb[0], 110, flowGlow) * (0.94 + sastrugi)), 0, 255),
+              clamp(Math.round(lerp(rgb[1], 255, flowGlow) * (0.95 + sastrugi)), 0, 255),
+              clamp(Math.round(lerp(rgb[2], 188, flowGlow) * (0.95 + sastrugi)), 0, 255),
+            ];
+          }
+        } else if (isShelf) {
+          const shelfRipple = Math.sin(x * 18 + z * 14) * 9;
+          rgb = [
+            clamp(Math.round(28 + shelfRipple * 0.4), 0, 255),
+            clamp(Math.round(138 + shelfRipple), 0, 255),
+            clamp(Math.round(86 + shelfRipple * 0.6), 0, 255),
+          ];
+        } else if (isIsland) {
+          rgb = isRock ? [10, 34, 22] : [92, 222, 134];
+        } else {
+          rgb = sampleRamp((bathyM + 6200) / 6000, INFRAGREEN_BATHY_RAMP);
+          if (cDist > -0.18) {
+            const rim = smoothstep(-0.18, 0, cDist);
+            rgb = [
+              Math.round(lerp(rgb[0], 54, rim * 0.6)),
+              Math.round(lerp(rgb[1], 220, rim * 0.6)),
+              Math.round(lerp(rgb[2], 128, rim * 0.6)),
+            ];
+          }
+        }
       }
 
       // Crisp Quantarctica hypsometric contour rings (500 m land / 1000 m ocean)
@@ -396,11 +453,11 @@ export function createSurfaceTexture(
           const step = 500;
           const frac = Math.abs(((refE % step) + step) % step);
           if (frac < 22 || frac > step - 22) {
-            const k = mode === 'topography' && !isBedrockLayer ? 0.34 : 0.28;
+            const k = mode === 'infragreen' ? 0.5 : mode === 'topography' && !isBedrockLayer ? 0.34 : 0.28;
             rgb = [
-              Math.round(lerp(rgb[0], isBedrockLayer || mode === 'bedrock' ? 245 : 52, k)),
-              Math.round(lerp(rgb[1], isBedrockLayer || mode === 'bedrock' ? 240 : 98, k)),
-              Math.round(lerp(rgb[2], isBedrockLayer || mode === 'bedrock' ? 228 : 138, k)),
+              Math.round(lerp(rgb[0], mode === 'infragreen' ? 187 : isBedrockLayer || mode === 'bedrock' ? 245 : 52, k)),
+              Math.round(lerp(rgb[1], mode === 'infragreen' ? 255 : isBedrockLayer || mode === 'bedrock' ? 240 : 98, k)),
+              Math.round(lerp(rgb[2], mode === 'infragreen' ? 208 : isBedrockLayer || mode === 'bedrock' ? 228 : 138, k)),
             ];
           }
         } else if (!isLand && !isShelf && !isIsland) {
@@ -408,9 +465,9 @@ export function createSurfaceTexture(
           const frac = Math.abs(((bathyM % step) + step) % step);
           if (frac < 28 || frac > step - 28) {
             rgb = [
-              Math.round(lerp(rgb[0], 116, 0.22)),
-              Math.round(lerp(rgb[1], 180, 0.22)),
-              Math.round(lerp(rgb[2], 220, 0.22)),
+              Math.round(lerp(rgb[0], mode === 'infragreen' ? 42 : 116, mode === 'infragreen' ? 0.38 : 0.22)),
+              Math.round(lerp(rgb[1], mode === 'infragreen' ? 196 : 180, mode === 'infragreen' ? 0.38 : 0.22)),
+              Math.round(lerp(rgb[2], mode === 'infragreen' ? 108 : 220, mode === 'infragreen' ? 0.38 : 0.22)),
             ];
           }
         }
@@ -419,9 +476,9 @@ export function createSurfaceTexture(
       // Razor hairline grounding line ink
       if (!isBedrockLayer && Math.abs(cDist) < 0.036 && !isIsland) {
         rgb = [
-          Math.round(lerp(rgb[0], mode === 'topography' ? 32 : 240, 0.65)),
-          Math.round(lerp(rgb[1], mode === 'topography' ? 76 : 248, 0.65)),
-          Math.round(lerp(rgb[2], mode === 'topography' ? 118 : 255, 0.65)),
+          Math.round(lerp(rgb[0], mode === 'infragreen' ? 134 : mode === 'topography' ? 32 : 240, mode === 'infragreen' ? 0.85 : 0.65)),
+          Math.round(lerp(rgb[1], mode === 'infragreen' ? 255 : mode === 'topography' ? 76 : 248, mode === 'infragreen' ? 0.85 : 0.65)),
+          Math.round(lerp(rgb[2], mode === 'infragreen' ? 172 : mode === 'topography' ? 118 : 255, mode === 'infragreen' ? 0.85 : 0.65)),
         ];
       }
 

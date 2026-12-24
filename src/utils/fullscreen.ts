@@ -22,6 +22,11 @@ export function isCompactLandscape(): boolean {
   return window.innerWidth > window.innerHeight && window.innerHeight <= 540;
 }
 
+export function isCompactViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.innerWidth < 768 || window.innerHeight <= 540;
+}
+
 export async function requestAppFullscreen(lockLandscape = false): Promise<boolean> {
   const el = document.documentElement as FullscreenEl;
   let entered = isNativeFullscreen();

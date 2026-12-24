@@ -601,6 +601,7 @@ export class SphereCapSceneController {
         uDayMap: { value: dayMap },
         uNightMap: { value: nightMap },
         uSunDirWorld: { value: new THREE.Vector3(1, 0, 0) },
+        uInfragreen: { value: 0.0 },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -615,6 +616,7 @@ export class SphereCapSceneController {
         uniform sampler2D uDayMap;
         uniform sampler2D uNightMap;
         uniform vec3 uSunDirWorld;
+        uniform float uInfragreen;
         varying vec2 vUv;
         varying vec3 vWorldNormal;
 
@@ -629,6 +631,21 @@ export class SphereCapSceneController {
           vec3 darkNight = dayCol * 0.11 + nightCol * 1.4;
           float sunset = exp(-pow(ndl / 0.11, 2.0));
           vec3 col = mix(darkNight, litDay, dayFactor) + vec3(0.95, 0.48, 0.2) * sunset * 0.3;
+
+          if (uInfragreen > 0.01) {
+            float luma = dot(dayCol, vec3(0.299, 0.587, 0.114));
+            float city = dot(nightCol, vec3(0.4, 0.5, 0.2));
+            vec3 igLow = vec3(0.01, 0.08, 0.04);
+            vec3 igMid = vec3(0.08, 0.52, 0.24);
+            vec3 igHi = vec3(0.76, 0.99, 0.84);
+            vec3 igBase = mix(igLow, igMid, smoothstep(0.04, 0.52, luma));
+            igBase = mix(igBase, igHi, smoothstep(0.52, 0.96, luma));
+            float igLit = 0.52 + 0.65 * max(0.0, ndl);
+            vec3 igNight = igBase * 0.42 + vec3(0.48, 1.0, 0.64) * city * 1.9;
+            vec3 igCol = mix(igNight, igBase * igLit, dayFactor) + vec3(0.22, 0.95, 0.48) * sunset * 0.22;
+            col = mix(col, igCol, uInfragreen);
+          }
+
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -661,7 +678,10 @@ export class SphereCapSceneController {
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      uniforms: { uSunDirWorld: { value: new THREE.Vector3(1, 0, 0) } },
+      uniforms: {
+        uSunDirWorld: { value: new THREE.Vector3(1, 0, 0) },
+        uInfragreen: { value: 0.0 },
+      },
       vertexShader: /* glsl */ `
         varying vec3 vN;
         varying vec3 vV;
@@ -674,12 +694,15 @@ export class SphereCapSceneController {
       `,
       fragmentShader: /* glsl */ `
         uniform vec3 uSunDirWorld;
+        uniform float uInfragreen;
         varying vec3 vN;
         varying vec3 vV;
         void main() {
           float rim = pow(1.0 - max(dot(vN, vV), 0.0), 2.8);
           float lit = smoothstep(-0.3, 0.5, dot(vN, normalize(uSunDirWorld)));
-          gl_FragColor = vec4(mix(vec3(0.15, 0.3, 0.68), vec3(0.42, 0.76, 1.0), lit), rim * (0.2 + 0.45 * lit));
+          vec3 blueLimb = mix(vec3(0.15, 0.3, 0.68), vec3(0.42, 0.76, 1.0), lit);
+          vec3 greenLimb = mix(vec3(0.06, 0.42, 0.2), vec3(0.32, 0.98, 0.56), lit);
+          gl_FragColor = vec4(mix(blueLimb, greenLimb, uInfragreen), rim * (0.24 + 0.45 * lit));
         }
       `,
     });
@@ -830,6 +853,10 @@ export class SphereCapSceneController {
     this.ringsGroup.visible = next.showRings;
     this.sunSkyPathLine.visible = next.showSunPath;
     this.sunSkyMarker.visible = next.showSunPath;
+    const isInfra = Boolean(next.infragreenMode);
+    this.capMat.uniforms.uInfragreen.value = isInfra ? 1.0 : 0.0;
+    this.atmosMat.uniforms.uInfragreen.value = isInfra ? 1.0 : 0.0;
+    this.scene.background = new THREE.Color(isInfra ? 0x02120a : 0x050914);
 
     if (next.viewLevel !== this.lastLevel) {
       this.lastLevel = next.viewLevel;

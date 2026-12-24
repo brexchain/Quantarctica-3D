@@ -173,7 +173,7 @@ export function buildSnowcatModel(): SnowcatRig {
     })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.008;
+  shadow.position.y = 0.0025;
   root.add(shadow);
 
   // Dual high-segment extruded caterpillar tracks + 32 raised grouser cleats per track
@@ -641,21 +641,21 @@ export function buildSnowcatModel(): SnowcatRig {
   }
 
   // Forward soft additive illumination cone
-  const coneGeo = new THREE.ConeGeometry(0.26, 0.85, 24, 1, true);
+  const coneGeo = new THREE.ConeGeometry(0.16, 0.56, 20, 1, true);
   coneGeo.rotateX(-Math.PI / 2);
-  coneGeo.translate(0, 0, 0.425);
+  coneGeo.translate(0, 0, 0.28);
   const headlightGlow = new THREE.Mesh(
     coneGeo,
     new THREE.MeshBasicMaterial({
       color: 0xffe8b3,
       transparent: true,
-      opacity: 0.16,
+      opacity: 0.06,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
       depthWrite: false,
     })
   );
-  headlightGlow.position.set(0, 0.12, 0.182);
+  headlightGlow.position.set(0, 0.125, 0.184);
   root.add(headlightGlow);
 
   return { root, beacon, beaconMat, headlightGlow, wheels };

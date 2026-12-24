@@ -9,7 +9,11 @@ import {
   Play,
   RotateCcw,
   Sun,
+  X,
 } from 'lucide-react';
+import { isCompactViewport } from '../utils/fullscreen';
+import { ContinentElevation3DModal } from './ContinentElevation3DModal';
+import { InfragreenAtlasOverlay } from './InfragreenAtlasOverlay';
 import { EARTH_OBLIQUITY_DEG, getTodayDayOfYear } from '../data/astronomy';
 import { NPC_LOCATIONS } from '../data/southernContinents';
 import {
@@ -36,7 +40,9 @@ export function SphereCapView({ config, onUpdateConfig }: SphereCapViewProps) {
   const controllerRef = useRef<SphereCapSceneController | null>(null);
   const [labels, setLabels] = useState<SphereLabel[]>([]);
   const [tel, setTel] = useState<NpcSkyTelemetry | null>(null);
-  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState(() => isCompactViewport());
+  const [telemetryOpen, setTelemetryOpen] = useState(() => !isCompactViewport());
+  const [compareOpen, setCompareOpen] = useState(false);
 
   const handleTimeTick = useCallback(
     (dayOfYear: number, utcHour: number) => {
@@ -90,6 +96,12 @@ export function SphereCapView({ config, onUpdateConfig }: SphereCapViewProps) {
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#050914]">
       <div ref={mountRef} className="w-full h-full" />
+      <InfragreenAtlasOverlay
+        active={Boolean(config.infragreenMode)}
+        label="INFRAGREEN · SOUTHERN CAP PHOSPHOR"
+        onOpenCompare={() => setCompareOpen(true)}
+      />
+      <ContinentElevation3DModal open={compareOpen} onClose={() => setCompareOpen(false)} />
 
       {/* Crisp Projected True-Sphere Labels */}
       <div className="fixed inset-0 z-10 pointer-events-none overflow-hidden">
@@ -119,11 +131,21 @@ export function SphereCapView({ config, onUpdateConfig }: SphereCapViewProps) {
         })}
       </div>
 
-      {/* Top-Left Live NPC Local Sky & Fixed-Sun Telemetry */}
-      {tel && (
-        <div className="fixed top-16 left-5 z-20 w-[308px] bg-[#080f1d]/94 border border-slate-700/75 rounded-lg p-3 shadow-2xl">
+      {/* Top-Left Live NPC Local Sky & Fixed-Sun Telemetry (Optional toggle on mobile) */}
+      {tel && !telemetryOpen && (
+        <button
+          type="button"
+          onClick={() => setTelemetryOpen(true)}
+          className="fixed top-[108px] sm:top-16 right-2 sm:right-5 z-20 flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#080f1d]/92 border border-slate-700/80 text-[11px] font-medium text-amber-200 hover:text-white hover:border-amber-400/60 shadow-lg cursor-pointer"
+        >
+          <Sun className="w-3.5 h-3.5 text-amber-400" />
+          <span>Sky Info</span>
+        </button>
+      )}
+      {tel && telemetryOpen && (
+        <div className="fixed top-[108px] sm:top-16 left-2 sm:left-5 z-20 w-[min(308px,calc(100vw-1rem))] max-h-[62vh] overflow-y-auto bg-[#080f1d]/94 border border-slate-700/75 rounded-lg p-3 shadow-2xl">
           <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-800">
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
                 <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span className="truncate">{tel.locationName}</span>
@@ -133,7 +155,17 @@ export function SphereCapView({ config, onUpdateConfig }: SphereCapViewProps) {
                 {tel.lon >= 0 ? 'E' : 'W'} · {tel.dateLabel}
               </div>
             </div>
-            <Sun className="w-4 h-4 text-amber-300 shrink-0" />
+            <div className="flex items-center gap-1 shrink-0">
+              <Sun className="w-4 h-4 text-amber-300 shrink-0" />
+              <button
+                type="button"
+                onClick={() => setTelemetryOpen(false)}
+                aria-label="Hide sky info"
+                className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2 text-[10.5px]">
@@ -184,14 +216,14 @@ export function SphereCapView({ config, onUpdateConfig }: SphereCapViewProps) {
 
       {/* Collapsible Bottom Control Dock */}
       <div
-        className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center transition-transform duration-200 ease-out w-[min(980px,95vw)] pointer-events-none ${
-          dockCollapsed ? 'translate-y-[calc(100%-26px)]' : 'translate-y-0'
+        className={`fixed bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center transition-transform duration-200 ease-out w-[min(980px,96vw)] pointer-events-none ${
+          dockCollapsed ? 'translate-y-[calc(100%-28px)]' : 'translate-y-0'
         }`}
       >
         <button
           type="button"
           onClick={() => setDockCollapsed((p) => !p)}
-          className="pointer-events-auto flex items-center gap-1.5 px-3 py-1 rounded-t-md bg-[#080f1d]/95 border border-b-0 border-slate-700/75 text-[11px] font-medium text-slate-300 hover:text-white cursor-pointer whitespace-nowrap"
+          className="pointer-events-auto flex items-center gap-1.5 px-3 py-1 rounded-t-md bg-[#080f1d]/95 border border-b-0 border-slate-700/75 text-[11px] font-medium text-slate-300 hover:text-white cursor-pointer whitespace-nowrap shadow-lg"
         >
           {dockCollapsed ? (
             <>
@@ -206,7 +238,7 @@ export function SphereCapView({ config, onUpdateConfig }: SphereCapViewProps) {
           )}
         </button>
 
-        <div className="pointer-events-auto w-full bg-[#080f1d]/96 border border-slate-700/75 rounded-lg shadow-2xl px-3.5 py-2.5 space-y-2.5">
+        <div className="pointer-events-auto w-full max-h-[44vh] overflow-y-auto bg-[#080f1d]/96 border border-slate-700/75 rounded-lg shadow-2xl px-3.5 py-2.5 space-y-2.5">
           {/* Row 1: Altitude View Level + Play/Pause Spin */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-1 flex-wrap">
@@ -229,6 +261,19 @@ export function SphereCapView({ config, onUpdateConfig }: SphereCapViewProps) {
             </div>
 
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onUpdateConfig({ infragreenMode: !config.infragreenMode })}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer whitespace-nowrap transition-all active:scale-95 ${
+                  config.infragreenMode
+                    ? 'bg-emerald-400 text-[#021a0e] border-emerald-200 shadow-md shadow-emerald-500/35'
+                    : 'bg-emerald-950/75 hover:bg-emerald-900/75 text-emerald-300 border-emerald-500/45'
+                }`}
+                title="Toggle InfraGreen phosphor globe view"
+              >
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span>InfraGreen</span>
+              </button>
               <button
                 type="button"
                 onClick={() => onUpdateConfig({ isPlaying: !config.isPlaying })}

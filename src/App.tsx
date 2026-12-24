@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Compass,
+  Eye,
   Flag,
   Footprints,
   Globe2,
@@ -24,12 +25,19 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { ContinentElevation3DModal } from './components/ContinentElevation3DModal';
 import { ControlDock } from './components/ControlDock';
+import { CountryFlag } from './components/CountryFlag';
 import { FpvCockpitOverlay } from './components/FpvCockpitOverlay';
 import { GlassGlobeView } from './components/GlassGlobeView';
+import {
+  InfragreenAtlasOverlay,
+  type InfragreenAtlasHudHandle,
+} from './components/InfragreenAtlasOverlay';
 import { InspectorCard } from './components/InspectorCard';
 import { LiveCamGallery } from './components/LiveCamGallery';
 import { OrbitalLabView } from './components/OrbitalLabView';
+import { PolarContextMenu } from './components/PolarContextMenu';
 import { SphereCapView } from './components/SphereCapView';
 import { StationWalkView } from './components/StationWalkView';
 import { SteeringCircle } from './components/SteeringCircle';
@@ -42,7 +50,11 @@ import {
   SCOTT_AMUNDSEN_STORY,
 } from './data/polarStories';
 import { AFRICA_LABELS } from './scene/africaContext';
-import { PolarSceneController, type ProjectedLabel } from './scene/polarScene';
+import {
+  PolarSceneController,
+  type AtlasContextMenuPayload,
+  type ProjectedLabel,
+} from './scene/polarScene';
 import { fetchAntarcticWeather } from './services/weatherService';
 import {
   exitAppFullscreen,
@@ -196,8 +208,8 @@ const INITIAL_GLASS_CONFIG: GlassGlobeConfig = {
 };
 
 const VEHICLE_CAM_MODES: { id: VehicleCameraMode; label: string; hint: string; relief: number }[] = [
+  { id: 'chase', label: 'Chase', hint: 'Follow Cam', relief: 1.0 },
   { id: 'fpv', label: 'FPV', hint: 'Cockpit', relief: 0.85 },
-  { id: 'chase', label: 'Chase', hint: 'Follow Cam', relief: 1.3 },
   { id: 'orbit', label: 'Orbit', hint: 'Free Look', relief: 1.5 },
   { id: 'overview', label: 'Overview', hint: 'Aerial Map', relief: 2.35 },
 ];
@@ -241,17 +253,25 @@ export default function App() {
   const [weatherSource, setWeatherSource] = useState<'loading' | 'live' | 'climatology'>('loading');
   const [contextLost, setContextLost] = useState(false);
   const latestConfigRef = useRef<SceneConfig>(INITIAL_CONFIG);
+  const prevBaseModeRef = useRef<SceneConfig['baseMode']>('topography');
+  const infraHudRef = useRef<InfragreenAtlasHudHandle | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<AtlasContextMenuPayload | null>(null);
   const viewModeRef = useRef<AppViewMode>('atlas');
   useEffect(() => {
     latestConfigRef.current = config;
+    if (config.baseMode !== 'infragreen') {
+      prevBaseModeRef.current = config.baseMode;
+    }
   }, [config]);
   useEffect(() => {
     viewModeRef.current = viewMode;
+    setContextMenu(null);
   }, [viewMode]);
   const [vehicle, setVehicle] = useState<VehicleTelemetry>({
     active: false,
     kind: 'snowcat',
-    cameraMode: 'fpv',
+    cameraMode: 'chase',
     lat: -79.768,
     lon: -83.262,
     headingDeg: 45,
@@ -268,6 +288,7 @@ export default function App() {
     windDirDeg: 140,
     iceThicknessM: 1850,
     solarElevDeg: 14.2,
+    nearestStationId: 'union-glacier',
     nearestStationName: 'Union Glacier',
     nearestStationDistKm: 0,
     nearestStationBearingDeg: 0,
@@ -276,7 +297,7 @@ export default function App() {
   });
   const vehicleActiveRef = useRef(false);
   const vehicleKindRef = useRef<VehicleKind>('snowcat');
-  const vehicleCamRef = useRef<VehicleCameraMode>('fpv');
+  const vehicleCamRef = useRef<VehicleCameraMode>('chase');
   const selectedStationRef = useRef<string | null>(null);
   useEffect(() => {
     vehicleActiveRef.current = vehicle.active;
@@ -390,6 +411,8 @@ export default function App() {
           prev.liveCamera === 'vehicle-chase' ? { ...prev, liveCamera: 'manual' } : prev
         ),
       onWildlifeIncident: (incident) => setWildlifeCitation(incident),
+      onInfragreenHud: (hud) => infraHudRef.current?.update(hud),
+      onContextMenu: (payload) => setContextMenu(payload),
       onContextLost: () => setContextLost(true),
     });
     controllerRef.current = controller;
@@ -629,6 +652,11 @@ export default function App() {
   }, [viewMode, globeConfig.dayOfYear, globeConfig.utcHour, orbitalConfig.dayOfYear, orbitalConfig.utcHour, sunriseConfig.dayOfYear, sunriseConfig.utcHour]);
 
   const handleOpenStationWalk = useCallback((stationId?: WalkStationId) => {
+    if (vehicleActiveRef.current) {
+      setShowNavInGame(false);
+      controllerRef.current?.setVehicleActive(false);
+      setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+    }
     if (stationId) {
       setWalkStationId(stationId);
     } else if (selectedFeature?.kind === 'station') {
@@ -712,7 +740,7 @@ export default function App() {
     setShowNavInGame(false);
     void requestAppFullscreen(window.innerWidth < 1024);
     controllerRef.current?.setVehicleActive(true, st?.lat, st?.lon);
-    setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase', verticalExaggeration: 0.85 }));
+    setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase', verticalExaggeration: 1.0 }));
   }, []);
 
   const handleStartVehicleWithKind = useCallback((kind: VehicleKind) => {
@@ -726,7 +754,7 @@ export default function App() {
     void requestAppFullscreen(window.innerWidth < 1024);
     controllerRef.current?.setVehicleKind(kind);
     controllerRef.current?.setVehicleActive(true, st?.lat, st?.lon);
-    setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase', verticalExaggeration: 0.85 }));
+    setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase', verticalExaggeration: 1.0 }));
   }, []);
 
   const handleExitVehicle = useCallback(() => {
@@ -765,6 +793,57 @@ export default function App() {
     controllerRef.current?.spawnPenguinHuddleNearVehicle();
   }, []);
 
+  const handleDeployVehicleAt = useCallback((kind: VehicleKind, lat: number, lon: number) => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    ctrl.setVehicleKind(kind);
+    if (!vehicleActiveRef.current) {
+      userPinnedFullscreenRef.current = true;
+      setIsFullscreen(true);
+      setDockCollapsed(true);
+      setShowNavInGame(false);
+      void requestAppFullscreen(window.innerWidth < 1024);
+      ctrl.setVehicleActive(true, lat, lon);
+      setConfig((prev) => ({
+        ...prev,
+        liveCamera: 'vehicle-chase',
+        verticalExaggeration: 1.0,
+      }));
+    } else {
+      ctrl.spawnVehicleAtLatLon(lat, lon);
+      if (vehicleCamRef.current === 'orbit') {
+        ctrl.setVehicleCameraMode('chase');
+        setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase' }));
+      }
+    }
+  }, []);
+
+  const handleSummonPenguinsAt = useCallback((lat: number, lon: number) => {
+    controllerRef.current?.spawnPenguinHuddleAtLatLon(lat, lon);
+  }, []);
+
+  const handleCenterCameraAt = useCallback((lat: number, lon: number) => {
+    controllerRef.current?.setLiveCameraMode('manual');
+    setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+    controllerRef.current?.centerCameraAtLatLon(lat, lon);
+  }, []);
+
+  const handleSliceThroughPoint = useCallback((worldX: number, worldZ: number) => {
+    const angleDeg = Math.round(
+      ((Math.atan2(worldX, -worldZ) * 180) / Math.PI + 360) % 180
+    );
+    setConfig((prev) => ({
+      ...prev,
+      transectAngleDeg: angleDeg,
+      layers: { ...prev.layers, transect: true },
+    }));
+  }, []);
+
+  const handleSelectFeatureQuick = useCallback((feat: SelectedFeature) => {
+    setSelectedFeature(feat);
+    controllerRef.current?.setSelectedFeature(feat);
+  }, []);
+
   const activeStation =
     selectedFeature?.kind === 'station'
       ? RESEARCH_STATIONS.find((s) => s.id === selectedFeature.id)
@@ -792,18 +871,29 @@ export default function App() {
         <GlassGlobeView config={glassConfig} onUpdateConfig={handleUpdateGlassConfig} />
       )}
 
+      {viewMode === 'atlas' && (
+        <InfragreenAtlasOverlay
+          ref={infraHudRef}
+          active={config.baseMode === 'infragreen'}
+          label="INFRAGREEN · PHOSPHOR RELIEF"
+          showCompass
+          onOpenCompare={() => setCompareOpen(true)}
+        />
+      )}
+      <ContinentElevation3DModal open={compareOpen} onClose={() => setCompareOpen(false)} />
+
       {/* Crisp Projected Cartographic Place-Name & Station Labels (direct DOM transforms, 60fps zero re-render) */}
       {viewMode === 'atlas' && (
         <div className="fixed inset-0 z-10 pointer-events-none overflow-hidden">
           {PLACE_LABELS.map((pl) => {
             const styleClass =
               pl.tier === 'continent'
-                ? 'text-[11px] font-semibold tracking-[0.2em] text-slate-200/75 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]'
+                ? 'text-[9.5px] font-semibold tracking-[0.18em] text-slate-200/70 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]'
                 : pl.tier === 'region'
-                  ? 'text-[9.5px] font-medium tracking-[0.14em] text-sky-100/70 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
+                  ? 'text-[8px] font-medium tracking-[0.12em] text-sky-100/62 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
                   : pl.tier === 'sea'
-                    ? 'text-[9.5px] italic font-medium tracking-[0.12em] text-sky-300/62 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
-                    : 'text-[9.5px] font-mono text-amber-200/82 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]';
+                    ? 'text-[8px] italic font-medium tracking-[0.1em] text-sky-300/56 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
+                    : 'text-[8px] font-mono text-amber-200/74 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]';
             return (
               <div
                 key={pl.id}
@@ -821,12 +911,12 @@ export default function App() {
           {AFRICA_LABELS.map((al) => {
             const styleClass =
               al.tier === 'africa-country'
-                ? 'text-[11.5px] font-semibold tracking-[0.18em] text-amber-200/92 drop-shadow-[0_1px_5px_rgba(0,0,0,0.95)]'
+                ? 'text-[10px] font-semibold tracking-[0.16em] text-amber-200/86 drop-shadow-[0_1px_5px_rgba(0,0,0,0.95)]'
                 : al.tier === 'africa-city'
-                  ? 'text-[10px] font-mono font-medium text-amber-100 bg-[#1a1308]/88 border border-amber-400/50 px-1.5 py-0.5 rounded'
+                  ? 'text-[8.5px] font-mono font-medium text-amber-100 bg-[#1a1308]/88 border border-amber-400/50 px-1 py-[1px] rounded'
                   : al.tier === 'rim-cue'
-                    ? 'text-[9.5px] font-mono text-slate-300/78 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
-                    : 'text-[9.5px] italic font-medium tracking-[0.08em] text-sky-200/78 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]';
+                    ? 'text-[8px] font-mono text-slate-300/72 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
+                    : 'text-[8px] italic font-medium tracking-[0.08em] text-sky-200/70 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]';
             return (
               <div
                 key={al.id}
@@ -843,14 +933,16 @@ export default function App() {
 
           {RESEARCH_STATIONS.map((st) => {
             const isSel = selectedFeature?.kind === 'station' && selectedFeature.id === st.id;
-            const labelStyle = isSel
-              ? 'bg-amber-400 text-slate-950 shadow-lg'
-              : st.type === 'Camp'
-                ? 'bg-[#1a1008]/85 text-orange-200 border border-orange-400/55 hover:border-orange-300'
-                : st.type === 'Seasonal'
-                  ? 'bg-[#07111d]/80 text-sky-200 border border-sky-400/40 hover:border-sky-300'
-                  : 'bg-[#070d19]/78 text-slate-100 border border-slate-600/50 hover:border-amber-400/70 hover:text-amber-200';
             const hasLiveCam = LIVE_CAM_STATION_IDS.has(st.id);
+            const labelStyle = isSel
+              ? 'bg-amber-400 text-slate-950 shadow-lg ring-1 ring-white/60'
+              : hasLiveCam
+                ? 'bg-[#07111e]/88 text-slate-50 border border-emerald-400/55 hover:border-amber-300 shadow-md'
+                : st.type === 'Camp'
+                  ? 'bg-[#1a1008]/78 text-orange-200 border border-orange-400/40 hover:border-orange-300'
+                  : st.type === 'Seasonal'
+                    ? 'bg-[#07111d]/72 text-sky-200/90 border border-sky-400/30 hover:border-sky-300'
+                    : 'bg-[#070d19]/75 text-slate-200/90 border border-slate-600/45 hover:border-amber-400/70';
             return (
               <button
                 key={st.id}
@@ -859,22 +951,36 @@ export default function App() {
                   stationRefs.current[st.id] = el;
                 }}
                 onClick={() => handleSelectStation(st.id)}
-                title={hasLiveCam ? `${st.name} — Click for info & Live Cam` : `${st.name} — Click for info`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const payload = controllerRef.current?.buildContextMenuForStation(
+                    st.id,
+                    e.clientX,
+                    e.clientY
+                  );
+                  if (payload) setContextMenu(payload);
+                }}
+                title={
+                  hasLiveCam
+                    ? `${st.name} (${st.country}) — Live Cam orientation landmark`
+                    : `${st.name} (${st.country})`
+                }
                 style={{ opacity: 0, pointerEvents: 'none', willChange: 'transform, opacity' }}
-                className={`absolute top-0 left-0 whitespace-nowrap inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9.5px] font-mono font-medium cursor-pointer transition-colors ${labelStyle}`}
+                className={`absolute top-0 left-0 whitespace-nowrap inline-flex items-center gap-1 rounded font-mono font-medium cursor-pointer transition-colors ${
+                  hasLiveCam
+                    ? 'px-1.5 py-[1px] text-[8.5px]'
+                    : 'px-1 py-[1px] text-[7.5px]'
+                } ${labelStyle}`}
               >
+                <CountryFlag country={st.country} size={hasLiveCam ? 'sm' : 'xs'} />
                 <span>{st.shortName}</span>
                 {hasLiveCam && (
-                  <span
-                    className={`inline-flex items-center gap-0.5 px-1 rounded text-[7.5px] font-bold leading-tight ${
-                      isSel
-                        ? 'bg-slate-950/20 text-slate-950'
-                        : 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                  <Video
+                    className={`w-2.5 h-2.5 shrink-0 ${
+                      isSel ? 'text-slate-950' : 'text-emerald-300'
                     }`}
-                  >
-                    <Video className="w-2 h-2" />
-                    CAM
-                  </span>
+                  />
                 )}
               </button>
             );
@@ -1068,6 +1174,26 @@ export default function App() {
               <Flag className="w-3.5 h-3.5 shrink-0" />
               1911 Race
             </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleUpdateConfig({
+                  baseMode:
+                    config.baseMode === 'infragreen'
+                      ? prevBaseModeRef.current
+                      : 'infragreen',
+                })
+              }
+              className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded border text-[10.5px] sm:text-[11px] font-semibold shadow-lg transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+                config.baseMode === 'infragreen'
+                  ? 'bg-emerald-400 text-[#021a0e] border-emerald-200 shadow-emerald-500/35'
+                  : 'bg-[#031d11]/92 hover:bg-emerald-900/75 text-emerald-300 border-emerald-500/50'
+              }`}
+              title="Toggle InfraGreen phosphor relief map"
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span>InfraGreen</span>
+            </button>
           </div>
         ) : viewMode === 'atlas' ? (
           /* ACTIVE VEHICLE HUD: Two ultra-compact horizontal rows stacked one below the other */
@@ -1196,6 +1322,26 @@ export default function App() {
                 <Users className="w-3 h-3" />
                 Penguins
               </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleUpdateConfig({
+                    baseMode:
+                      config.baseMode === 'infragreen'
+                        ? prevBaseModeRef.current
+                        : 'infragreen',
+                  })
+                }
+                className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  config.baseMode === 'infragreen'
+                    ? 'bg-emerald-400 border-emerald-200 text-[#021a0e]'
+                    : 'bg-emerald-950/75 border-emerald-500/45 text-emerald-300 hover:bg-emerald-900/75'
+                }`}
+                title="Toggle InfraGreen phosphor relief map"
+              >
+                <Eye className="w-3 h-3" />
+                InfraGreen
+              </button>
             </div>
           </div>
         ) : null}
@@ -1222,8 +1368,41 @@ export default function App() {
       </header>
 
       {viewMode === 'atlas' && vehicle.active && vehicle.cameraMode === 'fpv' && (
-        <FpvCockpitOverlay vehicle={vehicle} />
+        <FpvCockpitOverlay
+          vehicle={vehicle}
+          onEnterStationWalk={(stId) => handleOpenStationWalk(stId)}
+        />
       )}
+
+      {/* Proximity "Enter Station Area & Inspect (1:1 Walk)" button (Chase / FPV / Orbit / Overview) */}
+      {viewMode === 'atlas' && vehicle.active && vehicle.nearestStationDistKm <= 280 && (() => {
+        const nearSt = RESEARCH_STATIONS.find((s) => s.id === vehicle.nearestStationId);
+        return (
+          <div
+            className={`fixed left-1/2 -translate-x-1/2 z-25 pointer-events-auto transition-all ${
+              vehicle.cameraMode === 'fpv'
+                ? 'bottom-[18px]'
+                : dockCollapsed
+                  ? 'bottom-[52px]'
+                  : 'bottom-[188px] sm:bottom-[168px]'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => handleOpenStationWalk(vehicle.nearestStationId)}
+              className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-[11.5px] sm:text-xs shadow-2xl shadow-amber-500/35 border border-amber-100 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+              title={`Enter ${vehicle.nearestStationName} 1:1 station grounds and inspect`}
+            >
+              {nearSt && <CountryFlag country={nearSt.country} size="sm" className="ring-slate-900/40" />}
+              <Footprints className="w-3.5 h-3.5 shrink-0" />
+              <span>Enter {vehicle.nearestStationName}</span>
+              <span className="font-mono text-[10px] opacity-75">
+                {vehicle.nearestStationDistKm} km
+              </span>
+            </button>
+          </div>
+        );
+      })()}
 
       {viewMode === 'atlas' && vehicle.active && (
         <SteeringCircle
@@ -1245,7 +1424,7 @@ export default function App() {
       {viewMode === 'atlas' && wildlifeCitation && (() => {
         const law = ANTARCTIC_WILDLIFE_LAWS[wildlifeCitation.lawIndex % ANTARCTIC_WILDLIFE_LAWS.length];
         return (
-          <div className="fixed top-[84px] left-1/2 -translate-x-1/2 z-40 w-[400px] max-w-[92vw] rounded-lg border-2 border-red-500/80 bg-[#1a080c]/96 p-3.5 shadow-2xl pointer-events-auto">
+          <div className="fixed top-[82px] right-3 z-40 w-[290px] sm:w-[320px] max-w-[90vw] rounded-lg border border-red-500/80 bg-[#1a080c]/95 p-3 shadow-2xl pointer-events-auto">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-wider text-red-300">
                 <Scale className="w-3.5 h-3.5 text-amber-400" />
@@ -1372,6 +1551,26 @@ export default function App() {
               onResetLive={handleResetLive}
             />
           )}
+
+          <PolarContextMenu
+            payload={contextMenu}
+            config={config}
+            vehicleActive={vehicle.active}
+            onClose={() => setContextMenu(null)}
+            onFlyTo={handleFocusCoords}
+            onCloseupTo={handleCloseupCoords}
+            onCenterCamera={handleCenterCameraAt}
+            onSpawnVehicleAt={handleDeployVehicleAt}
+            onSummonPenguinsAt={handleSummonPenguinsAt}
+            onSliceThroughPoint={handleSliceThroughPoint}
+            onSelectFeature={handleSelectFeatureQuick}
+            onEnterStationCam={handleEnterStationCam}
+            onEnterStationWalk={(stId) => handleOpenStationWalk(stId)}
+            onUpdateConfig={handleUpdateConfig}
+            onToggleLayer={handleToggleLayer}
+            onCameraPreset={handleCameraPreset}
+            onOpenCompare={() => setCompareOpen(true)}
+          />
         </>
       )}
 

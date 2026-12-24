@@ -3,7 +3,8 @@ export type BaseMapMode =
   | 'bedrock'
   | 'temperature'
   | 'velocity'
-  | 'gravity';
+  | 'gravity'
+  | 'infragreen';
 
 export type LightingPreset = 'polar-day' | 'golden-rim' | 'polar-night' | 'live-sun';
 
@@ -219,6 +220,7 @@ export interface GlobeConfig {
   showSunPath: boolean;
   showRings: boolean;
   showLabels: boolean;
+  infragreenMode?: boolean;
 }
 
 export type CameraPreset =
@@ -284,6 +286,7 @@ export interface VehicleTelemetry {
   windDirDeg: number;
   iceThicknessM: number;
   solarElevDeg: number;
+  nearestStationId: string;
   nearestStationName: string;
   nearestStationDistKm: number;
   nearestStationBearingDeg: number;

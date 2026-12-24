@@ -10,6 +10,7 @@ import {
   Grid,
   LogOut,
   MapPin,
+  Mountain,
   RotateCcw,
   Search,
   Video,
@@ -32,7 +33,9 @@ import type {
   WalkTelemetry,
 } from '../types';
 import { InfragreenHudOverlay, type InfragreenHudHandle } from './InfragreenHudOverlay';
+import { ContinentElevation3DModal } from './ContinentElevation3DModal';
 import { LiveCamPreview } from './LiveCamPreview';
+import { isCompactViewport } from '../utils/fullscreen';
 
 interface StationWalkViewProps {
   stationId: WalkStationId;
@@ -82,12 +85,14 @@ export function StationWalkView({
 
   const [eyePreset, setEyePreset] = useState<WalkEyePreset>('walk-2m');
   const [showGrid, setShowGrid] = useState(true);
-  const [dockOpen, setDockOpen] = useState(true);
-  const [liveCamOpen, setLiveCamOpen] = useState(true);
+  const [dockOpen, setDockOpen] = useState(() => !isCompactViewport());
+  const [liveCamOpen, setLiveCamOpen] = useState(() => !isCompactViewport());
+  const [telemetryOpen, setTelemetryOpen] = useState(() => !isCompactViewport());
   const [stationMenuOpen, setStationMenuOpen] = useState(false);
   const [stationQuery, setStationQuery] = useState('');
   const [stationFilter, setStationFilter] = useState<StationFilter>('all');
   const [activeStopId, setActiveStopId] = useState<string>('front');
+  const [compareOpen, setCompareOpen] = useState(false);
 
   const bp = getWalkStationBlueprint(stationId);
   const stationInfo = RESEARCH_STATIONS.find((s) => s.id === stationId);
@@ -189,41 +194,82 @@ export function StationWalkView({
         stationLon={bp.lon}
       />
 
-      {/* Top-Right Telemetry & Compass Strip (1:1 Metric Readout) */}
-      <div className="fixed top-4 right-5 z-20 pointer-events-none flex flex-col items-end gap-2">
-        <div
-          className={`pointer-events-auto rounded-lg px-3.5 py-2 shadow-2xl font-mono tabular-nums border ${
-            telemetry.infragreenActive
-              ? 'bg-[#03170c]/92 border-emerald-400/65'
-              : 'bg-[#09101e]/94 border-slate-700/75'
-          }`}
-        >
-          <div className="flex items-center gap-3 text-[11px] text-slate-100">
-            <span className="font-sans font-semibold text-amber-300 whitespace-nowrap">
-              {bp.name}
-            </span>
-            <span className="text-slate-500">·</span>
-            <span className="text-slate-300 whitespace-nowrap">
-              {formatLatLon(bp.lat, bp.lon)}
-            </span>
-            <span className="text-slate-500">·</span>
-            <span className="inline-flex items-center gap-1 text-emerald-300 whitespace-nowrap">
-              <Compass className="w-3 h-3" />
-              {bearingLabel}
-            </span>
+      {/* Top-Right Telemetry & Compass Strip (Optional toggle pills when collapsed on mobile) */}
+      <div className="fixed top-[108px] sm:top-14 lg:top-4 right-2 sm:right-5 z-20 pointer-events-none flex flex-col items-end gap-2 max-w-[calc(100vw-1rem)]">
+        {!telemetryOpen ? (
+          <div className="pointer-events-auto flex flex-col items-end gap-1.5">
             {onExit && (
               <button
                 type="button"
                 onClick={onExit}
-                className="flex items-center gap-1 px-2.5 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold shadow-md border border-red-400 transition-all active:scale-95 cursor-pointer ml-1"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold shadow-lg border border-red-400 transition-all active:scale-95 cursor-pointer"
                 title="Exit Station Walk and return to Polar Atlas"
               >
-                <LogOut className="w-3 h-3" />
+                <LogOut className="w-3.5 h-3.5" />
                 <span>Exit Walk</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setTelemetryOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#09101e]/92 border border-slate-700/80 text-[11px] font-medium text-amber-200 hover:border-amber-400/60 shadow-lg cursor-pointer"
+            >
+              <Compass className="w-3.5 h-3.5 text-amber-400" />
+              <span>Site Info</span>
+            </button>
+            {!liveCamOpen && stationInfo && (
+              <button
+                type="button"
+                onClick={() => setLiveCamOpen(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#09101e]/92 border border-slate-700/80 text-[11px] font-medium text-emerald-300 hover:border-emerald-400/60 shadow-lg cursor-pointer"
+              >
+                <Video className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Live Cam</span>
+              </button>
+            )}
           </div>
-          <div className="flex items-center gap-3 text-[10px] text-slate-400 mt-1">
+        ) : (
+          <div
+            className={`pointer-events-auto rounded-lg px-3 py-2 shadow-2xl font-mono tabular-nums border max-w-full overflow-x-auto ${
+              telemetry.infragreenActive
+                ? 'bg-[#03170c]/92 border-emerald-400/65'
+                : 'bg-[#09101e]/94 border-slate-700/75'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-[11px] text-slate-100">
+              <span className="font-sans font-semibold text-amber-300 whitespace-nowrap">
+                {bp.name}
+              </span>
+              <span className="text-slate-500 hidden sm:inline">·</span>
+              <span className="text-slate-300 whitespace-nowrap hidden sm:inline">
+                {formatLatLon(bp.lat, bp.lon)}
+              </span>
+              <span className="text-slate-500">·</span>
+              <span className="inline-flex items-center gap-1 text-emerald-300 whitespace-nowrap">
+                <Compass className="w-3 h-3" />
+                {bearingLabel}
+              </span>
+              {onExit && (
+                <button
+                  type="button"
+                  onClick={onExit}
+                  className="flex items-center gap-1 px-2.5 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold shadow-md border border-red-400 transition-all active:scale-95 cursor-pointer ml-1"
+                  title="Exit Station Walk and return to Polar Atlas"
+                >
+                  <LogOut className="w-3 h-3" />
+                  <span>Exit Walk</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTelemetryOpen(false)}
+                aria-label="Hide site telemetry"
+                className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-[10px] text-slate-400 mt-1">
             <span>
               Eye{' '}
               <strong className="text-slate-100 font-semibold">
@@ -258,12 +304,13 @@ export function StationWalkView({
                 <span className="text-sky-300">Walking to waypoint</span>
               </>
             )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Clickable Landmark / Horizon Mountain / Distant Continent Detail Card */}
         {telemetry.selectedLandmark && (
-          <div className="pointer-events-auto w-[308px] bg-[#09101e]/96 border border-sky-400/45 rounded-lg p-3 shadow-2xl">
+          <div className="pointer-events-auto w-[min(308px,calc(100vw-1rem))] bg-[#09101e]/96 border border-sky-400/45 rounded-lg p-3 shadow-2xl">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[9.5px] font-mono uppercase tracking-wider text-sky-300">
@@ -302,7 +349,7 @@ export function StationWalkView({
 
       {/* Embedded Live Station Cam Preview / Official Station Card */}
       {liveCamOpen && stationInfo && (
-        <div className="fixed top-[64px] left-5 z-20 w-[276px] max-w-[calc(100vw-2.5rem)] pointer-events-auto bg-[#09101e]/94 border border-emerald-400/45 rounded-lg p-2.5 shadow-2xl">
+        <div className="fixed top-[108px] sm:top-[64px] left-2 sm:left-5 z-20 w-[min(276px,calc(100vw-1rem))] max-h-[55vh] overflow-y-auto pointer-events-auto bg-[#09101e]/94 border border-emerald-400/45 rounded-lg p-2.5 shadow-2xl">
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <div className="min-w-0 flex items-center gap-1.5">
               <span className="text-[11px] font-semibold text-emerald-300 truncate">
@@ -452,20 +499,34 @@ export function StationWalkView({
       )}
 
       {/* Bottom-Center Collapsible 1:1 Walkaround Control Dock */}
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 pointer-events-auto max-w-[96vw]">
+      <div className="fixed bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 z-20 pointer-events-auto max-w-[96vw]">
+        {!dockOpen ? (
+          <button
+            type="button"
+            onClick={() => setDockOpen(true)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md shadow-lg border text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+              telemetry.infragreenActive
+                ? 'bg-[#03170c]/94 border-emerald-400/60 text-emerald-200'
+                : 'bg-[#09101e]/95 border-slate-700/80 text-slate-200 hover:text-white'
+            }`}
+          >
+            <ChevronUp className="w-3.5 h-3.5 text-amber-400" />
+            <span>Show walk controls</span>
+          </button>
+        ) : (
         <div
-          className={`rounded-lg shadow-2xl overflow-hidden border ${
+          className={`rounded-lg shadow-2xl overflow-hidden border max-h-[46vh] flex flex-col ${
             telemetry.infragreenActive
               ? 'bg-[#03170c]/94 border-emerald-400/60'
               : 'bg-[#09101e]/94 border-slate-700/75'
           }`}
         >
-          <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-b border-slate-800/90">
-            <div className="flex items-center gap-2 text-[11px] font-medium text-slate-100 whitespace-nowrap">
+          <div className="flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-3 py-1.5 border-b border-slate-800/90 overflow-x-auto">
+            <div className="flex items-center gap-2 text-[11px] font-medium text-slate-100 whitespace-nowrap shrink-0">
               <Footprints className="w-3.5 h-3.5 text-amber-400" />
               <span>1:1 Metric Station Walk</span>
-              <span className="text-slate-500 font-mono text-[10px]">·</span>
-              <span className="text-[10px] font-mono text-slate-400 truncate max-w-[230px]">
+              <span className="text-slate-500 font-mono text-[10px] hidden sm:inline">·</span>
+              <span className="text-[10px] font-mono text-slate-400 truncate max-w-[230px] hidden sm:inline">
                 {bp.region}
               </span>
             </div>
@@ -482,6 +543,16 @@ export function StationWalkView({
                 <Glasses className="w-3 h-3" />
                 Infragreen
               </button>
+              {telemetry.infragreenActive && (
+                <button
+                  type="button"
+                  onClick={() => setCompareOpen(true)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold border cursor-pointer transition-colors whitespace-nowrap shrink-0 bg-emerald-500/25 text-emerald-200 border-emerald-400/70 hover:bg-emerald-400/35"
+                >
+                  <Mountain className="w-3 h-3" />
+                  3D Height Compare
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setLiveCamOpen((v) => !v)}
@@ -525,8 +596,7 @@ export function StationWalkView({
             </div>
           </div>
 
-          {dockOpen && (
-            <div className="px-3 py-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+          <div className="px-3 py-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 overflow-y-auto">
               {/* Station Selector + All 63 Stations Button */}
               <div className="flex items-center gap-1 flex-wrap">
                 <span className="text-[10px] font-mono text-slate-400 mr-1 whitespace-nowrap">
@@ -619,9 +689,14 @@ export function StationWalkView({
                 })}
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
+
+      <ContinentElevation3DModal
+        open={compareOpen}
+        onClose={() => setCompareOpen(false)}
+      />
     </div>
   );
 }

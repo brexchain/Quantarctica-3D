@@ -21,6 +21,8 @@ import {
   getLatitudeRingSpeed,
 } from '../data/polarStories';
 import { GlassGlobeController, type GlassSpeedLabelPos } from '../scene/glassGlobeScene';
+import { ContinentElevation3DModal } from './ContinentElevation3DModal';
+import { InfragreenAtlasOverlay } from './InfragreenAtlasOverlay';
 import type { GlassGlobeCameraPreset, GlassGlobeConfig } from '../types';
 
 interface GlassGlobeViewProps {
@@ -112,6 +114,8 @@ export function GlassGlobeView({ config, onUpdateConfig }: GlassGlobeViewProps) 
   const speedBadgeRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [panelOpen, setPanelOpen] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [infragreenOn, setInfragreenOn] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [liveDay, setLiveDay] = useState(config.dayOfYear);
   const [liveHour, setLiveHour] = useState(config.utcHour);
 
@@ -182,7 +186,21 @@ export function GlassGlobeView({ config, onUpdateConfig }: GlassGlobeViewProps) 
 
   return (
     <div className="relative w-full h-full bg-[#03060f] overflow-hidden">
-      <div ref={mountRef} className="w-full h-full" />
+      <div
+        ref={mountRef}
+        className="w-full h-full transition-[filter] duration-300"
+        style={
+          infragreenOn
+            ? { filter: 'grayscale(1) sepia(1) hue-rotate(84deg) saturate(3.1) brightness(0.95) contrast(1.18)' }
+            : undefined
+        }
+      />
+      <InfragreenAtlasOverlay
+        active={infragreenOn}
+        label="INFRAGREEN · GLASS GLOBE PHOSPHOR"
+        onOpenCompare={() => setCompareOpen(true)}
+      />
+      <ContinentElevation3DModal open={compareOpen} onClose={() => setCompareOpen(false)} />
 
       {/* Crisp Vector-Sharp Projected Speed Callouts over the Glass Globe */}
       <div className="fixed inset-0 z-10 pointer-events-none overflow-hidden">
@@ -535,6 +553,19 @@ export function GlassGlobeView({ config, onUpdateConfig }: GlassGlobeViewProps) 
                 >
                   <Sparkles className="w-2.5 h-2.5" />
                   Stars
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInfragreenOn((v) => !v)}
+                  className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold cursor-pointer border whitespace-nowrap shrink-0 transition-colors ${
+                    infragreenOn
+                      ? 'bg-emerald-400 border-emerald-200 text-[#021a0e]'
+                      : 'bg-emerald-950/75 border-emerald-500/45 text-emerald-300 hover:bg-emerald-900/75'
+                  }`}
+                  title="Toggle InfraGreen phosphor overlay"
+                >
+                  <Eye className="w-2.5 h-2.5" />
+                  InfraGreen
                 </button>
 
                 {config.mode === 'vortex' ? (

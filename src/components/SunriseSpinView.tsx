@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Compass,
+  Eye,
   Gauge,
   Moon,
   Pause,
@@ -12,7 +15,9 @@ import {
   Sun,
   Sunrise,
   Sunset,
+  X,
 } from 'lucide-react';
+import { isCompactViewport } from '../utils/fullscreen';
 import {
   APHELION_KM,
   EARTH_OBLIQUITY_DEG,
@@ -326,7 +331,10 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<SunriseSpinController | null>(null);
   const [infoTab, setInfoTab] = useState<InfoTab>('sky');
-  const [panelOpen, setPanelOpen] = useState(true);
+  const [panelOpen, setPanelOpen] = useState(() => !isCompactViewport());
+  const [telemetryOpen, setTelemetryOpen] = useState(() => !isCompactViewport());
+  const [horizonCardOpen, setHorizonCardOpen] = useState(() => !isCompactViewport());
+  const [dockOpen, setDockOpen] = useState(() => !isCompactViewport());
   const [telemetry, setTelemetry] = useState<SunriseLiveTelemetry>({
     isDaylight: true,
     sunElevDeg: 28,
@@ -441,75 +449,131 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
     <div className="relative w-full h-full overflow-hidden bg-[#050912]">
       <div ref={mountRef} className="w-full h-full" />
 
+      {/* Optional Right-Edge Toggle Pills (compact on mobile so canvas stays clear) */}
+      {(!panelOpen || !telemetryOpen || (!horizonCardOpen && (config.cameraPreset === 'horizon-cam' || config.cameraPreset === 'gyro-horizon'))) && (
+        <div className="fixed top-[108px] sm:top-16 right-2 sm:right-5 z-20 flex flex-col items-end gap-1.5">
+          {!panelOpen && (
+            <button
+              type="button"
+              onClick={() => setPanelOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#09101e]/92 border border-slate-700/80 text-[11px] font-medium text-slate-100 hover:border-amber-400/70 shadow-lg cursor-pointer"
+            >
+              <Compass className="w-3.5 h-3.5 text-amber-400" />
+              <span>Lab</span>
+            </button>
+          )}
+          {!telemetryOpen && (
+            <button
+              type="button"
+              onClick={() => setTelemetryOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#09101e]/92 border border-slate-700/80 text-[11px] font-medium text-amber-200 hover:border-amber-400/70 shadow-lg cursor-pointer"
+            >
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              <span>Sky Bar</span>
+            </button>
+          )}
+          {!horizonCardOpen && (config.cameraPreset === 'horizon-cam' || config.cameraPreset === 'gyro-horizon') && (
+            <button
+              type="button"
+              onClick={() => setHorizonCardOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#09101e]/92 border border-slate-700/80 text-[11px] font-medium text-sky-200 hover:border-sky-400/70 shadow-lg cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5 text-sky-400" />
+              <span>Horizon</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Minimal live telemetry & celestial inspect bar top-left */}
-      <div className="fixed top-[68px] left-5 z-20 pointer-events-none flex flex-wrap items-center gap-2">
-        <div className="bg-[#09101e]/94 border border-slate-700/75 rounded px-2.5 py-1 text-[10.5px] font-mono text-slate-200 flex items-center gap-2">
-          <Sun className={`w-3.5 h-3.5 ${telemetry.isDaylight ? 'text-amber-400' : 'text-sky-400'}`} />
-          <span>{orb.dateLabel}</span>
-          <span className="text-slate-500">·</span>
-          <span>Local {formatHourClock(telemetry.localSolarHour)}</span>
-          <span className="text-slate-500">·</span>
-          <span className={telemetry.isDaylight ? 'text-amber-300' : 'text-sky-300'}>
-            {telemetry.sunElevDeg >= 0 ? `+${telemetry.sunElevDeg.toFixed(1)}°` : `${telemetry.sunElevDeg.toFixed(1)}°`}
-          </span>
-        </div>
-        <div className="bg-[#09101e]/94 border border-slate-700/75 rounded px-2 py-1 text-[10px] font-mono text-slate-300 flex items-center gap-1.5">
-          <Moon className="w-3 h-3 text-slate-300" />
-          <span>{telemetry.moonPhaseName}</span>
-        </div>
-        {config.cameraPreset !== 'horizon-cam' && (
-          <div className="pointer-events-auto flex items-center gap-1 bg-[#09101e]/94 border border-slate-700/75 rounded p-0.5 text-[10px] font-mono">
+      {telemetryOpen && (
+        <div className="fixed top-[108px] sm:top-[68px] left-2 sm:left-5 z-20 max-w-[calc(100vw-4.5rem)] sm:max-w-[calc(100vw-24rem)] pointer-events-none flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className="pointer-events-auto bg-[#09101e]/94 border border-slate-700/75 rounded px-2.5 py-1 text-[10.5px] font-mono text-slate-200 flex items-center gap-2">
+            <Sun className={`w-3.5 h-3.5 ${telemetry.isDaylight ? 'text-amber-400' : 'text-sky-400'}`} />
+            <span>{orb.dateLabel}</span>
+            <span className="text-slate-500">·</span>
+            <span>Local {formatHourClock(telemetry.localSolarHour)}</span>
+            <span className="text-slate-500">·</span>
+            <span className={telemetry.isDaylight ? 'text-amber-300' : 'text-sky-300'}>
+              {telemetry.sunElevDeg >= 0 ? `+${telemetry.sunElevDeg.toFixed(1)}°` : `${telemetry.sunElevDeg.toFixed(1)}°`}
+            </span>
             <button
               type="button"
-              onClick={() => controllerRef.current?.focusCelestialBody('earth')}
-              className="px-2 py-0.5 rounded bg-slate-800/80 hover:bg-slate-700 text-sky-200 cursor-pointer whitespace-nowrap"
+              onClick={() => setTelemetryOpen(false)}
+              aria-label="Hide telemetry bar"
+              className="ml-0.5 p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
             >
-              Earth (23.4° Spin)
+              <X className="w-3 h-3" />
             </button>
-            <button
-              type="button"
-              onClick={() => controllerRef.current?.focusCelestialBody('sun')}
-              className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 cursor-pointer whitespace-nowrap"
-            >
-              Sun (Spots)
-            </button>
-            {config.showMoon && (
+          </div>
+          <div className="bg-[#09101e]/94 border border-slate-700/75 rounded px-2 py-1 text-[10px] font-mono text-slate-300 flex items-center gap-1.5">
+            <Moon className="w-3 h-3 text-slate-300" />
+            <span>{telemetry.moonPhaseName}</span>
+          </div>
+          {config.cameraPreset !== 'horizon-cam' && (
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1 bg-[#09101e]/94 border border-slate-700/75 rounded p-0.5 text-[10px] font-mono">
               <button
                 type="button"
-                onClick={() => controllerRef.current?.focusCelestialBody('moon')}
-                className="px-2 py-0.5 rounded bg-slate-700/50 hover:bg-slate-600/70 text-slate-100 cursor-pointer whitespace-nowrap"
+                onClick={() => controllerRef.current?.focusCelestialBody('earth')}
+                className="px-2 py-0.5 rounded bg-slate-800/80 hover:bg-slate-700 text-sky-200 cursor-pointer whitespace-nowrap"
               >
-                Moon (Far Side / Tycho)
+                Earth (23.4° Spin)
               </button>
-            )}
-            <span className="px-1.5 text-[9.5px] text-emerald-300 whitespace-nowrap">
-              Click globe to stand ({Math.abs(config.latDeg).toFixed(1)}°{config.latDeg >= 0 ? 'N' : 'S'}, {Math.abs(config.lonDeg).toFixed(0)}°{config.lonDeg >= 0 ? 'E' : 'W'})
-            </span>
-          </div>
-        )}
-      </div>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.focusCelestialBody('sun')}
+                className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 cursor-pointer whitespace-nowrap"
+              >
+                Sun (Spots)
+              </button>
+              {config.showMoon && (
+                <button
+                  type="button"
+                  onClick={() => controllerRef.current?.focusCelestialBody('moon')}
+                  className="px-2 py-0.5 rounded bg-slate-700/50 hover:bg-slate-600/70 text-slate-100 cursor-pointer whitespace-nowrap"
+                >
+                  Moon (Far Side / Tycho)
+                </button>
+              )}
+              <span className="px-1.5 text-[9.5px] text-emerald-300 whitespace-nowrap">
+                Click globe to stand ({Math.abs(config.latDeg).toFixed(1)}°{config.latDeg >= 0 ? 'N' : 'S'}, {Math.abs(config.lonDeg).toFixed(0)}°{config.lonDeg >= 0 ? 'E' : 'W'})
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Standing-on-Ground Horizon Eye & Sun-Fixed 23.44° Ball Spin Bar */}
-      {(config.cameraPreset === 'horizon-cam' || config.cameraPreset === 'gyro-horizon') && (
-        <div className="fixed top-[108px] left-5 z-20 pointer-events-auto bg-[#09101e]/94 border border-sky-400/50 rounded-lg px-3 py-2 max-w-[490px] shadow-2xl space-y-1.5">
+      {horizonCardOpen && (config.cameraPreset === 'horizon-cam' || config.cameraPreset === 'gyro-horizon') && (
+        <div className="fixed top-[108px] sm:top-[108px] left-2 sm:left-5 z-20 pointer-events-auto bg-[#09101e]/94 border border-sky-400/50 rounded-lg px-3 py-2 w-[min(490px,calc(100vw-1rem))] max-h-[52vh] overflow-y-auto shadow-2xl space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
             <span className="text-sky-300 font-semibold uppercase tracking-wider">
               {config.cameraPreset === 'gyro-horizon'
                 ? 'Sun Stays Fixed · Tilted 23.4° Ball Spin'
                 : `FPV Standing @ ${Math.abs(config.latDeg).toFixed(1)}°${config.latDeg >= 0 ? 'N' : 'S'} · ${telemetry.isDaylight ? 'Daytime Sky' : telemetry.sunElevDeg > -8 ? 'Twilight' : 'Night Stars'}`}
             </span>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateConfig({
-                  cameraPreset:
-                    config.cameraPreset === 'gyro-horizon' ? 'horizon-cam' : 'gyro-horizon',
-                })
-              }
-              className="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-400/55 text-amber-200 hover:bg-amber-400/30 cursor-pointer whitespace-nowrap"
-            >
-              {config.cameraPreset === 'gyro-horizon' ? 'Ground Eye' : '23.4° Ball Spin'}
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateConfig({
+                    cameraPreset:
+                      config.cameraPreset === 'gyro-horizon' ? 'horizon-cam' : 'gyro-horizon',
+                  })
+                }
+                className="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-400/55 text-amber-200 hover:bg-amber-400/30 cursor-pointer whitespace-nowrap"
+              >
+                {config.cameraPreset === 'gyro-horizon' ? 'Ground Eye' : '23.4° Ball Spin'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setHorizonCardOpen(false)}
+                aria-label="Hide horizon card"
+                className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
           <p className="text-[10px] text-slate-300 leading-snug">
             {config.cameraPreset === 'gyro-horizon'
@@ -622,17 +686,8 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
       )}
 
       {/* Right-side Educational Drawer */}
-      {!panelOpen ? (
-        <button
-          type="button"
-          onClick={() => setPanelOpen(true)}
-          className="fixed top-4 right-5 z-20 px-3 py-1.5 rounded bg-[#09101e]/94 border border-slate-700/75 text-xs font-medium text-slate-100 hover:border-amber-400/70 cursor-pointer flex items-center gap-1.5"
-        >
-          <Compass className="w-3.5 h-3.5 text-amber-400" />
-          Sunrise & Spin Lab
-        </button>
-      ) : (
-        <aside className="fixed top-4 right-5 bottom-[124px] z-20 w-[352px] max-w-[calc(100vw-2rem)] bg-[#09101e]/94 border border-slate-700/75 rounded-lg shadow-2xl flex flex-col overflow-hidden">
+      {panelOpen && (
+        <aside className="fixed top-[108px] sm:top-16 right-2 sm:right-5 bottom-[54px] sm:bottom-[124px] z-20 w-[min(352px,calc(100vw-1rem))] bg-[#09101e]/95 border border-slate-700/75 rounded-lg shadow-2xl flex flex-col overflow-hidden">
           <div className="px-3 pt-2.5 pb-2 border-b border-slate-800 flex items-center justify-between">
             <div>
               <h2 className="text-xs font-semibold text-slate-100 tracking-wide">
@@ -970,8 +1025,31 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
         </aside>
       )}
 
-      {/* Bottom Interactive 1-Year Loop, Speed Presets & Camera Bar */}
-      <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(980px,calc(100vw-2rem))] bg-[#09101e]/94 border border-slate-700/75 rounded-lg px-3 py-2 shadow-2xl space-y-1.5">
+      {/* Collapsible Bottom Interactive 1-Year Loop, Speed Presets & Camera Bar */}
+      <div
+        className={`fixed bottom-2 sm:bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(980px,96vw)] flex flex-col items-center transition-transform duration-200 ease-out pointer-events-none ${
+          dockOpen ? 'translate-y-0' : 'translate-y-[calc(100%-28px)]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setDockOpen((v) => !v)}
+          className="pointer-events-auto flex items-center gap-1.5 px-3 py-1 rounded-t-md bg-[#09101e]/95 border border-b-0 border-slate-700/75 text-[11px] font-medium text-slate-300 hover:text-white cursor-pointer whitespace-nowrap shadow-lg"
+        >
+          {dockOpen ? (
+            <>
+              <ChevronDown className="w-3.5 h-3.5" />
+              Hide sunrise controls
+            </>
+          ) : (
+            <>
+              <ChevronUp className="w-3.5 h-3.5" />
+              Show sunrise controls
+            </>
+          )}
+        </button>
+
+        <div className="pointer-events-auto w-full max-h-[44vh] overflow-y-auto bg-[#09101e]/95 border border-slate-700/75 rounded-lg px-3 py-2 shadow-2xl space-y-1.5">
         {/* Row 1: Season presets + Camera angles */}
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex flex-wrap items-center gap-1">
@@ -1131,6 +1209,7 @@ export function SunriseSpinView({ config, onUpdateConfig }: SunriseSpinViewProps
               className="w-full accent-sky-400 cursor-pointer"
             />
           </label>
+        </div>
         </div>
       </div>
     </div>

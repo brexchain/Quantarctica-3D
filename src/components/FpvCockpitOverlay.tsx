@@ -16,6 +16,7 @@ import type { VehicleTelemetry } from '../types';
 interface FpvCockpitOverlayProps {
   vehicle: VehicleTelemetry;
   onExit?: () => void;
+  onEnterStationWalk?: (stationId: string) => void;
 }
 
 const COMPASS_LABELS: Record<number, string> = {
@@ -161,7 +162,7 @@ function CompassRoseGauge({
   );
 }
 
-export function FpvCockpitOverlay({ vehicle, onExit }: FpvCockpitOverlayProps) {
+export function FpvCockpitOverlay({ vehicle, onExit, onEnterStationWalk }: FpvCockpitOverlayProps) {
   const isAir = vehicle.kind === 'twin-otter';
   const accent = isAir ? '#34d399' : '#fbbf24';
   const maxGauge = isAir ? 220 : 75;
@@ -381,9 +382,20 @@ export function FpvCockpitOverlay({ vehicle, onExit }: FpvCockpitOverlayProps) {
             <div className="text-[8.5px] text-slate-400 flex items-center gap-1">
               <Navigation className="w-2.5 h-2.5 text-emerald-400" /> NEAREST BASE
             </div>
-            <div className="text-emerald-300 font-semibold truncate max-w-[116px]">
-              {vehicle.nearestStationName} ({vehicle.nearestStationDistKm} km)
-            </div>
+            {onEnterStationWalk && vehicle.nearestStationDistKm <= 280 ? (
+              <button
+                type="button"
+                onClick={() => onEnterStationWalk(vehicle.nearestStationId)}
+                className="text-amber-300 hover:text-amber-200 underline decoration-amber-400/60 font-semibold truncate max-w-[126px] cursor-pointer text-left"
+                title={`Enter ${vehicle.nearestStationName} 1:1 station area`}
+              >
+                {vehicle.nearestStationName} ({vehicle.nearestStationDistKm} km)
+              </button>
+            ) : (
+              <div className="text-emerald-300 font-semibold truncate max-w-[116px]">
+                {vehicle.nearestStationName} ({vehicle.nearestStationDistKm} km)
+              </div>
+            )}
           </div>
           <div>
             <div className="text-[8.5px] text-slate-400 flex items-center gap-1">

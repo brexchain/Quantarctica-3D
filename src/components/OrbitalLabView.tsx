@@ -25,6 +25,7 @@ import {
 import { RESEARCH_STATIONS } from '../data/antarcticaData';
 import { OrbitalSceneController, type OrbitalLabel } from '../scene/orbitalScene';
 import type { OrbitalCameraPreset, OrbitalConfig } from '../types';
+import { isCompactViewport } from '../utils/fullscreen';
 
 interface OrbitalLabViewProps {
   config: OrbitalConfig;
@@ -44,8 +45,9 @@ export function OrbitalLabView({ config, onUpdateConfig }: OrbitalLabViewProps) 
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<OrbitalSceneController | null>(null);
   const [labels, setLabels] = useState<OrbitalLabel[]>([]);
-  const [dockCollapsed, setDockCollapsed] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(true);
+  const [dockCollapsed, setDockCollapsed] = useState(() => isCompactViewport());
+  const [guideOpen, setGuideOpen] = useState(() => !isCompactViewport());
+  const [telemetryOpen, setTelemetryOpen] = useState(() => !isCompactViewport());
   const [guideTab, setGuideTab] = useState<'daylight' | 'why'>('why');
 
   const handleLabelsProject = useCallback((next: OrbitalLabel[]) => {
@@ -147,21 +149,58 @@ export function OrbitalLabView({ config, onUpdateConfig }: OrbitalLabViewProps) 
         })}
       </div>
 
+      {/* Optional Side Toggle Pills (shown whenever Telemetry or Guide is closed) */}
+      {(!telemetryOpen || !guideOpen) && (
+        <div className="fixed top-[108px] sm:top-16 right-2 sm:right-5 z-20 flex flex-col items-end gap-1.5">
+          {!telemetryOpen && (
+            <button
+              type="button"
+              onClick={() => setTelemetryOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#080f1d]/92 border border-slate-700/80 text-[11px] font-medium text-amber-200 hover:text-white hover:border-amber-400/60 shadow-lg cursor-pointer"
+            >
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              <span>Orbit Info</span>
+            </button>
+          )}
+          {!guideOpen && (
+            <button
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#080f1d]/92 border border-slate-700/80 text-[11px] font-medium text-sky-200 hover:text-white hover:border-sky-400/60 shadow-lg cursor-pointer"
+            >
+              <Info className="w-3.5 h-3.5 text-sky-400" />
+              <span>Why Seasons</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Top-Left Live Astronomical Telemetry Readout */}
-      <div className="fixed top-16 left-5 z-20 w-[305px] bg-[#080f1d]/94 border border-slate-700/75 rounded-lg p-3 shadow-2xl pointer-events-auto">
-        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
-          <div>
-            <div className="text-sm font-semibold text-slate-50 font-mono tabular-nums">
-              {orb.dateLabel} · {String(Math.floor(config.utcHour)).padStart(2, '0')}:
-              {String(Math.floor((config.utcHour % 1) * 60)).padStart(2, '0')} UTC
+      {telemetryOpen && (
+        <div className="fixed top-[108px] sm:top-16 left-2 sm:left-5 z-20 w-[min(305px,calc(100vw-1rem))] max-h-[60vh] overflow-y-auto bg-[#080f1d]/94 border border-slate-700/75 rounded-lg p-3 shadow-2xl pointer-events-auto">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-slate-50 font-mono tabular-nums truncate">
+                {orb.dateLabel} · {String(Math.floor(config.utcHour)).padStart(2, '0')}:
+                {String(Math.floor((config.utcHour % 1) * 60)).padStart(2, '0')} UTC
+              </div>
+              <div className="text-[10.5px] text-slate-400 mt-0.5">
+                North: <span className="text-sky-300 font-medium">{orb.northSeason}</span> · South:{' '}
+                <span className="text-amber-300 font-medium">{orb.southSeason}</span>
+              </div>
             </div>
-            <div className="text-[10.5px] text-slate-400 mt-0.5">
-              North: <span className="text-sky-300 font-medium">{orb.northSeason}</span> · South:{' '}
-              <span className="text-amber-300 font-medium">{orb.southSeason}</span>
+            <div className="flex items-center gap-1 shrink-0">
+              <Sun className="w-4 h-4 text-amber-300 shrink-0" />
+              <button
+                type="button"
+                onClick={() => setTelemetryOpen(false)}
+                aria-label="Hide orbit telemetry"
+                className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
-          <Sun className="w-4 h-4 text-amber-300 shrink-0" />
-        </div>
 
         <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2 text-[10.5px]">
           <div>
@@ -209,20 +248,12 @@ export function OrbitalLabView({ config, onUpdateConfig }: OrbitalLabViewProps) 
             Milestone: {orb.milestoneLabel}
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* Right Collapsible Explainer & Daylight Drawer */}
-      {!guideOpen ? (
-        <button
-          type="button"
-          onClick={() => setGuideOpen(true)}
-          className="fixed top-16 right-5 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#080f1d]/94 border border-slate-700/75 text-xs font-medium text-sky-200 hover:text-white cursor-pointer"
-        >
-          <Info className="w-3.5 h-3.5" />
-          Why Seasons Happen
-        </button>
-      ) : (
-        <aside className="fixed top-16 right-5 z-20 w-[338px] max-h-[calc(100vh-195px)] flex flex-col bg-[#080f1d]/95 border border-slate-700/75 rounded-lg shadow-2xl overflow-hidden">
+      {guideOpen && (
+        <aside className="fixed top-[108px] sm:top-16 right-2 sm:right-5 z-20 w-[min(338px,calc(100vw-1rem))] max-h-[calc(100dvh-160px)] sm:max-h-[calc(100vh-195px)] flex flex-col bg-[#080f1d]/95 border border-slate-700/75 rounded-lg shadow-2xl overflow-hidden">
           <div className="flex items-center justify-between px-3 py-2 border-b border-slate-800">
             <div className="flex items-center gap-1">
               <button
@@ -509,14 +540,14 @@ export function OrbitalLabView({ config, onUpdateConfig }: OrbitalLabViewProps) 
 
       {/* Collapsible Bottom Control Dock */}
       <div
-        className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center transition-transform duration-200 ease-out w-[min(980px,95vw)] pointer-events-none ${
-          dockCollapsed ? 'translate-y-[calc(100%-26px)]' : 'translate-y-0'
+        className={`fixed bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center transition-transform duration-200 ease-out w-[min(980px,96vw)] pointer-events-none ${
+          dockCollapsed ? 'translate-y-[calc(100%-28px)]' : 'translate-y-0'
         }`}
       >
         <button
           type="button"
           onClick={() => setDockCollapsed((p) => !p)}
-          className="pointer-events-auto flex items-center gap-1.5 px-3 py-1 rounded-t-md bg-[#080f1d]/95 border border-b-0 border-slate-700/75 text-[11px] font-medium text-slate-300 hover:text-white cursor-pointer whitespace-nowrap"
+          className="pointer-events-auto flex items-center gap-1.5 px-3 py-1 rounded-t-md bg-[#080f1d]/95 border border-b-0 border-slate-700/75 text-[11px] font-medium text-slate-300 hover:text-white cursor-pointer whitespace-nowrap shadow-lg"
         >
           {dockCollapsed ? (
             <>
@@ -531,7 +562,7 @@ export function OrbitalLabView({ config, onUpdateConfig }: OrbitalLabViewProps) 
           )}
         </button>
 
-        <div className="pointer-events-auto w-full bg-[#080f1d]/96 border border-slate-700/75 rounded-lg shadow-2xl px-3.5 py-2.5 space-y-2.5">
+        <div className="pointer-events-auto w-full max-h-[44vh] overflow-y-auto bg-[#080f1d]/96 border border-slate-700/75 rounded-lg shadow-2xl px-3.5 py-2.5 space-y-2.5">
           {/* Row 1: Camera Presets + Play/Pause + Speed */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-1 flex-wrap">

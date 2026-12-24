@@ -32,6 +32,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const BASE_MODES: Array<{ id: BaseMapMode; label: string }> = [
   { id: 'topography', label: 'Topography' },
   { id: 'bedrock', label: 'Bedrock' },
+  { id: 'infragreen', label: 'InfraGreen' },
   { id: 'temperature', label: 'Temperature' },
   { id: 'velocity', label: 'Ice Flow' },
   { id: 'gravity', label: 'Gravity' },
@@ -262,8 +263,12 @@ export function ControlDock({
                       onClick={() => onUpdateConfig({ baseMode: m.id })}
                       className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                         config.baseMode === m.id
-                          ? 'bg-sky-400 text-slate-950'
-                          : 'bg-slate-800/70 text-slate-300 hover:bg-slate-700/80 hover:text-white'
+                          ? m.id === 'infragreen'
+                            ? 'bg-emerald-400 text-[#021a0e] font-semibold shadow shadow-emerald-500/35'
+                            : 'bg-sky-400 text-slate-950'
+                          : m.id === 'infragreen'
+                            ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-900/70 hover:text-emerald-100'
+                            : 'bg-slate-800/70 text-slate-300 hover:bg-slate-700/80 hover:text-white'
                       }`}
                     >
                       {m.label}

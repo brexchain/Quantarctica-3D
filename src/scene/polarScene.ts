@@ -2,13 +2,18 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  ICEBERGS,
+  ICE_CORE_SITES,
   PLACE_LABELS,
   RESEARCH_STATIONS,
+  SUBGLACIAL_LAKES,
   WILDLIFE_SITES,
   buildProbeReading,
 } from '../data/antarcticaData';
-import { R_DISC, latLonToXZ, latLonToXZUnclamped, lerp } from '../data/polarMath';
+import { R_DISC, clamp, latLonToXZ, latLonToXZUnclamped, lerp, xzToLatLon } from '../data/polarMath';
 import { computeOrbitalState } from '../data/astronomy';
+import { COMPASS_CONTINENTS } from '../data/continentElevationData';
+import { LIVE_CAM_STATION_IDS } from '../data/polarStories';
 import { getSolarPosition } from '../services/weatherService';
 import {
   AFRICA_LABELS,
@@ -68,13 +73,34 @@ import {
   type SnowcatRig,
   type TwinOtterRig,
 } from './polarVehicle';
-import { xzToLatLon, clamp } from '../data/polarMath';
 
 export interface ProjectedLabel {
   id: string;
   x: number;
   y: number;
   visible: boolean;
+}
+
+export interface AtlasContextMenuPayload {
+  clientX: number;
+  clientY: number;
+  lat: number;
+  lon: number;
+  worldX: number;
+  worldZ: number;
+  onDisc: boolean;
+  probe: ProbeReading | null;
+  hitFeature: SelectedFeature | null;
+  nearestStation: {
+    id: string;
+    shortName: string;
+    name: string;
+    country: string;
+    lat: number;
+    lon: number;
+    distKm: number;
+    hasWebcam: boolean;
+  };
 }
 
 export interface PolarSceneCallbacks {
@@ -85,6 +111,8 @@ export interface PolarSceneCallbacks {
   onVehicleTelemetry?: (tel: VehicleTelemetry) => void;
   onVehicleCameraCancelled?: () => void;
   onWildlifeIncident?: (incident: WildlifeIncident) => void;
+  onInfragreenHud?: (hud: { headingDeg: number; refLat: number; refLon: number }) => void;
+  onContextMenu?: (payload: AtlasContextMenuPayload) => void;
   onContextLost?: () => void;
 }
 
@@ -129,8 +157,10 @@ export class PolarSceneController {
   private readonly auroraMat: THREE.ShaderMaterial;
 
   private readonly bedrockGroup: THREE.Group;
+  private readonly bedrockMesh: THREE.Mesh;
   private readonly bedrockWireMesh: THREE.Mesh;
   private readonly iceGroup: THREE.Group;
+  private readonly iceMesh: THREE.Mesh;
   private readonly iceWireMesh: THREE.Mesh;
   private readonly oceanMesh: THREE.Mesh;
   private readonly seaIceMesh: THREE.Mesh;
@@ -153,7 +183,9 @@ export class PolarSceneController {
   private readonly wildlifeAnims: WildlifeAnimEntry[];
   private readonly probeReticle: THREE.Group;
   private readonly africaGroup: THREE.Group;
+  private readonly infragreenContinentsGroup: THREE.Group;
   private readonly terminatorRig: PolarTerminatorRig;
+  private lastInfraHudTs = 0;
 
   // Expedition Vehicle Fleet (Snowcat + Twin Otter)
   private readonly vehicleGroup: THREE.Group;
@@ -162,7 +194,7 @@ export class PolarSceneController {
   private readonly vehicleWake: VehicleWakeSystem;
   private vehicleActive = false;
   private vehicleKind: VehicleKind = 'snowcat';
-  private vehicleCamMode: VehicleCameraMode = 'fpv';
+  private vehicleCamMode: VehicleCameraMode = 'chase';
   private vehicleX = 0;
   private vehicleZ = 0;
   private vehicleYaw = 0;
@@ -211,22 +243,29 @@ export class PolarSceneController {
   private camGoalPos: THREE.Vector3 | null = null;
   private camGoalTarget: THREE.Vector3 | null = null;
   private pointerDownPos = { x: 0, y: 0 };
+  private longPressTimer: number | null = null;
+  private activeTouchPointers = 0;
+  private lastContextEmitTs = 0;
 
   private lastTexKey = '';
   private lastContours: boolean | null = null;
   private lastSeaIceMonth = -1;
   private lastExagg = -1;
+  private lastMarkerBedrockMode: boolean | null = null;
   private activeIceTex: THREE.DataTexture | null = null;
   private activeBedrockTex: THREE.DataTexture | null = null;
   private activeSeaIceTex: THREE.DataTexture | null = null;
+  private readonly _rayOrigin = new THREE.Vector3();
+  private readonly _rayDown = new THREE.Vector3(0, -1, 0);
 
-  private readonly placeProjCache: Array<{ id: string; x: number; z: number; isAfrica?: boolean; elevY?: number }> = [];
+  private readonly placeProjCache: Array<{ id: string; tier: string; x: number; z: number; isAfrica?: boolean; elevY?: number }> = [];
   private readonly stationProjCache: Array<{
     id: string;
     x: number;
     z: number;
     priority: number;
     maxDist: number;
+    isCam: boolean;
   }> = [];
   private readonly projectedPlaces: ProjectedLabel[] = [];
   private readonly projectedStations: ProjectedLabel[] = [];
@@ -383,6 +422,7 @@ export class PolarSceneController {
     });
     const bedrockMesh = new THREE.Mesh(this.bedrockGeo, this.bedrockMat);
     bedrockMesh.receiveShadow = true;
+    this.bedrockMesh = bedrockMesh;
     this.bedrockGroup.add(bedrockMesh);
 
     this.bedrockWireMat = new THREE.MeshBasicMaterial({
@@ -434,6 +474,7 @@ export class PolarSceneController {
     iceMesh.castShadow = !this.isSoftwareGl;
     iceMesh.receiveShadow = true;
     iceMesh.name = 'ice-sheet-mesh';
+    this.iceMesh = iceMesh;
     this.iceGroup.add(iceMesh);
 
     this.iceWireMat = new THREE.MeshBasicMaterial({
@@ -500,9 +541,9 @@ export class PolarSceneController {
     this.markerEntries = markers.entries;
     this.wildlifeAnims = markers.wildlifeAnims;
 
-    this.iceGroup.add(this.stationsGroup);
-    this.iceGroup.add(this.wildlifeGroup);
-    this.iceGroup.add(this.coresGroup);
+    this.scene.add(this.stationsGroup);
+    this.scene.add(this.wildlifeGroup);
+    this.scene.add(this.coresGroup);
     this.iceGroup.add(this.icebergsGroup);
     this.bedrockGroup.add(this.lakesGroup);
 
@@ -541,6 +582,91 @@ export class PolarSceneController {
     this.probeReticle = this.buildProbeReticle();
     this.probeReticle.visible = false;
     this.scene.add(this.probeReticle);
+
+    // 3D InfraGreen Horizon Continent Relief Ring (visible in InfraGreen mode)
+    this.infragreenContinentsGroup = new THREE.Group();
+    this.infragreenContinentsGroup.name = 'infragreen-horizon-continents';
+    const ringR = R_DISC + 4.1;
+    const horizonList = COMPASS_CONTINENTS.filter((c) =>
+      ['south-america', 'africa', 'australia', 'new-zealand', 'greenland'].includes(c.id)
+    );
+    for (const c of horizonList) {
+      const az = (c.centerLon * Math.PI) / 180;
+      const cx = Math.sin(az) * ringR;
+      const cz = -Math.cos(az) * ringR;
+      const cg = new THREE.Group();
+      cg.position.set(cx, 0.3, cz);
+      cg.rotation.y = -az;
+
+      const shape = new THREE.Shape();
+      const scaleXZ = c.id === 'new-zealand' ? 0.92 : c.id === 'greenland' ? 1.15 : 1.45;
+      c.shapeXZ.forEach(([sx, sz], i) => {
+        const px = sx * scaleXZ;
+        const py = -sz * scaleXZ;
+        if (i === 0) shape.moveTo(px, py);
+        else shape.lineTo(px, py);
+      });
+      shape.closePath();
+
+      // True proportional height relative to Antarctica (2,500 m avg = 2.6 world units)
+      const hAvg = Math.max(0.28, (c.avgElevM / 2500) * 2.6);
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: hAvg,
+        bevelEnabled: true,
+        bevelThickness: c.isIceSheetDome ? 0.16 : 0.04,
+        bevelSize: 0.04,
+        bevelSegments: 2,
+      });
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.MeshStandardMaterial({
+        color: c.id === 'greenland' ? 0x86efac : 0x22c55e,
+        emissive: c.id === 'greenland' ? 0x22c55e : 0x0f5132,
+        emissiveIntensity: 0.45,
+        roughness: 0.42,
+        metalness: 0.14,
+        transparent: true,
+        opacity: 0.85,
+      });
+      cg.add(new THREE.Mesh(geo, mat));
+
+      const edgeMat = new THREE.LineBasicMaterial({
+        color: c.id === 'greenland' ? 0xdcfce7 : 0x4ade80,
+        transparent: true,
+        opacity: 0.72,
+      });
+      cg.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 22), edgeMat));
+
+      // Peak spire proportional to peak elevation
+      const spireH = Math.max(0.22, (c.peakElevM / 8849) * 2.2);
+      const spire = new THREE.Mesh(
+        new THREE.ConeGeometry(0.18, spireH, 8),
+        new THREE.MeshStandardMaterial({
+          color: 0xdcfce7,
+          emissive: 0x4ade80,
+          emissiveIntensity: 0.65,
+        })
+      );
+      spire.position.set(
+        c.peakOffsetXZ[0] * scaleXZ * 0.65,
+        hAvg + spireH * 0.5,
+        c.peakOffsetXZ[1] * scaleXZ * 0.65
+      );
+      cg.add(spire);
+
+      // Subtle vertical sightline link down to horizon datum
+      const beam = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(0, -0.3, 0),
+          new THREE.Vector3(0, 0, 0),
+        ]),
+        new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.45 })
+      );
+      cg.add(beam);
+
+      this.infragreenContinentsGroup.add(cg);
+    }
+    this.infragreenContinentsGroup.visible = false;
+    this.scene.add(this.infragreenContinentsGroup);
 
     // Expedition Vehicles (scaled down for expansive ~1-minute Antarctica exploration!)
     this.vehicleGroup = new THREE.Group();
@@ -586,49 +712,27 @@ export class PolarSceneController {
     // Pre-cache projected label coordinates (Antarctica + Southern Africa)
     for (const pl of PLACE_LABELS) {
       const [x, z] = latLonToXZ(pl.lat, pl.lon);
-      this.placeProjCache.push({ id: pl.id, x, z });
+      this.placeProjCache.push({ id: pl.id, tier: pl.tier, x, z });
       this.projectedPlaces.push({ id: pl.id, x: 0, y: 0, visible: false });
     }
     for (const al of AFRICA_LABELS) {
       const [x, z] = latLonToXZUnclamped(al.lat, al.lon);
-      this.placeProjCache.push({ id: al.id, x, z, isAfrica: true, elevY: al.elevY ?? 0.3 });
+      this.placeProjCache.push({ id: al.id, tier: al.tier, x, z, isAfrica: true, elevY: al.elevY ?? 0.3 });
       this.projectedPlaces.push({ id: al.id, x: 0, y: 0, visible: false });
     }
-    const TIER1_IDS = new Set([
-      'south-pole',
-      'mcmurdo',
-      'vostok',
-      'concordia',
-      'rothera',
-      'union-glacier',
-      'halley',
-      'troll',
-      'mawson',
-      'casey',
-      'davis',
-      'syowa',
-      'dumont',
-      'zhongshan',
-      'neumayer',
-      'palmer',
-      'marambio',
-      'kunlun',
-      'dome-fuji',
-      'wais-divide',
-      'belgrano-ii',
-    ]);
     for (const st of RESEARCH_STATIONS) {
       const [x, z] = latLonToXZ(st.lat, st.lon);
+      const isCam = LIVE_CAM_STATION_IDS.has(st.id);
       let priority = 3;
-      let maxDist = 9.0;
-      if (TIER1_IDS.has(st.id)) {
+      let maxDist = 4.2;
+      if (isCam) {
         priority = 1;
-        maxDist = 24.5;
-      } else if (st.type === 'Camp' || st.type === 'Year-round') {
+        maxDist = 22.0;
+      } else if (st.type === 'Year-round' || st.type === 'Camp') {
         priority = 2;
-        maxDist = 14.5;
+        maxDist = 6.4;
       }
-      this.stationProjCache.push({ id: st.id, x, z, priority, maxDist });
+      this.stationProjCache.push({ id: st.id, x, z, priority, maxDist, isCam });
       this.projectedStations.push({ id: st.id, x: 0, y: 0, visible: false });
     }
 
@@ -716,10 +820,11 @@ export class PolarSceneController {
     this.cloudMat.opacity = next.cloudOpacity * (isFpv ? 0.36 : 0.76);
     this.isobarsGroup.visible = next.layers.isobars;
     this.currentSystem.group.visible = next.layers.currents;
-    this.seaIceMesh.visible = next.layers.seaIce;
+    const bedrockCutaway = this.isBedrockCutaway();
+    this.seaIceMesh.visible = next.layers.seaIce && !bedrockCutaway;
     this.auroraMesh.visible = next.layers.aurora;
     this.graticuleGroup.visible = next.layers.graticule;
-    this.traversesGroup.visible = next.layers.traverses;
+    this.traversesGroup.visible = next.layers.traverses && !bedrockCutaway;
     this.tectonicsGroup.visible = next.layers.tectonics;
     this.transectGroup.visible = next.layers.transect;
     this.transectGroup.rotation.y = (-(next.transectAngleDeg - 90) * Math.PI) / 180;
@@ -728,7 +833,8 @@ export class PolarSceneController {
     this.wildlifeGroup.visible = next.layers.wildlife;
     this.coresGroup.visible = next.layers.iceCores;
     this.icebergsGroup.visible = next.layers.icebergs;
-    this.africaGroup.visible = next.layers.africaContext;
+    this.africaGroup.visible = next.layers.africaContext && next.baseMode !== 'infragreen';
+    this.infragreenContinentsGroup.visible = next.baseMode === 'infragreen';
     this.terminatorRig.group.visible = next.layers.sunTerminator;
     if (next.layers.sunTerminator) {
       const orb = computeOrbitalState(next.dayOfYear, next.utcHour);
@@ -736,40 +842,39 @@ export class PolarSceneController {
     }
 
     // Clean cutaway in Bedrock mode: hide ice sheet mesh cleanly unless Exploded Strata > 0.08
-    const iceMesh = this.iceGroup.getObjectByName('ice-sheet-mesh') as THREE.Mesh | undefined;
-    if (iceMesh) {
-      if (next.baseMode === 'bedrock' && next.explodeAmount < 0.08) {
-        iceMesh.visible = false;
-      } else {
-        iceMesh.visible = true;
-        const effectiveOpacity = next.baseMode === 'bedrock' ? Math.min(next.iceOpacity, 0.32) : next.iceOpacity;
-        const isTransparent = effectiveOpacity < 0.98;
-        this.iceMat.transparent = isTransparent;
-        this.iceMat.opacity = effectiveOpacity;
-        this.iceMat.depthWrite = !isTransparent;
-        this.iceMat.needsUpdate = true;
-      }
+    if (bedrockCutaway) {
+      this.iceMesh.visible = false;
+    } else {
+      this.iceMesh.visible = true;
+      const effectiveOpacity = next.baseMode === 'bedrock' ? Math.min(next.iceOpacity, 0.32) : next.iceOpacity;
+      const isTransparent = effectiveOpacity < 0.98;
+      this.iceMat.transparent = isTransparent;
+      this.iceMat.opacity = effectiveOpacity;
+      this.iceMat.depthWrite = !isTransparent;
+      this.iceMat.needsUpdate = true;
     }
 
-    if (Math.abs(next.verticalExaggeration - this.lastExagg) > 0.001) {
+    const exaggChanged = Math.abs(next.verticalExaggeration - this.lastExagg) > 0.001;
+    const modeChanged = bedrockCutaway !== this.lastMarkerBedrockMode;
+
+    if (exaggChanged) {
       this.lastExagg = next.verticalExaggeration;
       updatePolarDiscHeights(this.iceGeo, this.grid, 'ice-surface', next.verticalExaggeration);
       updatePolarDiscHeights(this.bedrockGeo, this.grid, 'bedrock-bathy', next.verticalExaggeration);
+    }
+
+    if (exaggChanged || modeChanged) {
+      this.lastMarkerBedrockMode = bedrockCutaway;
       this.repositionMarkers();
       if (this.penguinHuddleGroup.visible) {
         this.repositionPenguinHuddle();
       }
-
-      const coastLine = this.graticuleGroup.getObjectByName('coastline-outline');
-      if (coastLine instanceof THREE.Line) {
-        const pos = coastLine.geometry.attributes.position as THREE.BufferAttribute;
-        for (let i = 0; i < pos.count; i++) {
-          const cx = pos.getX(i);
-          const cz = pos.getZ(i);
-          const h = sampleGridBilinear(this.grid.iceSurfaceM, this.grid.res, cx, cz);
-          pos.setY(i, 0.065 + h * LAND_ELEV_SCALE * next.verticalExaggeration);
-        }
-        pos.needsUpdate = true;
+      this.refreshCoastlineAndGraticule();
+      if (this.vehicleActive) {
+        const snapSurf = this.getSurfaceWorldY(this.vehicleX, this.vehicleZ, true);
+        const targetY = this.vehicleKind === 'twin-otter' ? snapSurf.y + this.aircraftAlt : snapSurf.y + 0.0005;
+        this.vehicleGroup.position.set(this.vehicleX, targetY, this.vehicleZ);
+        this.emitVehicleTelemetry(true);
       }
     }
 
@@ -778,7 +883,60 @@ export class PolarSceneController {
     this.syncTerrainVisualStyle();
   }
 
+  private isBedrockCutaway(): boolean {
+    return this.config.baseMode === 'bedrock' && this.config.explodeAmount < 0.08;
+  }
+
+  private getTerrainSurfaceLocalY(x: number, z: number, useBedrock: boolean): number {
+    const ex = this.config.verticalExaggeration;
+    const landScale = LAND_ELEV_SCALE * ex;
+    const bathyScale = BATHY_ELEV_SCALE * ex;
+    if (useBedrock) {
+      const bedM = sampleGridBilinear(this.grid.bedrockM, this.grid.res, x, z);
+      return bedM >= 0 ? bedM * landScale : Math.max(-0.92, bedM * bathyScale * 0.88);
+    }
+    const iceM = sampleGridBilinear(this.grid.iceSurfaceM, this.grid.res, x, z);
+    return iceM > 1 ? 0.05 + iceM * landScale : 0.065;
+  }
+
+  private refreshCoastlineAndGraticule(): void {
+    const bedrockCutaway = this.isBedrockCutaway();
+    const coastLine = this.graticuleGroup.getObjectByName('coastline-outline');
+    if (coastLine instanceof THREE.Line) {
+      const pos = coastLine.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const cx = pos.getX(i);
+        const cz = pos.getZ(i);
+        pos.setY(i, this.getTerrainSurfaceLocalY(cx, cz, bedrockCutaway) + 0.015);
+      }
+      pos.needsUpdate = true;
+    }
+    // Hide floating lat/lon ice-plane rings during bedrock cutaway so they don't slice through basins
+    for (const child of this.graticuleGroup.children) {
+      if (child !== coastLine) {
+        child.visible = !bedrockCutaway;
+      }
+    }
+  }
+
   private applyLighting(preset: LightingPreset): void {
+    if (this.config.baseMode === 'infragreen') {
+      this.scene.background = new THREE.Color(0x02120a);
+      (this.scene.fog as THREE.FogExp2).color.setHex(0x02120a);
+      this.hemiLight.color.setHex(0x7ef0a6);
+      this.hemiLight.groundColor.setHex(0x042313);
+      this.hemiLight.intensity = 1.05;
+      this.keyLight.color.setHex(0xbbf7d0);
+      this.keyLight.intensity = 2.05;
+      this.keyLight.position.set(-14, 20, 12);
+      this.rimLight.color.setHex(0x34d399);
+      this.rimLight.intensity = 1.4;
+      this.fillLight.intensity = 0.45;
+      this.auroraMat.uniforms.uOpacity.value = 0.92;
+      this.renderer.toneMappingExposure = 1.12;
+      return;
+    }
+
     if (preset === 'live-sun') {
       const { subsolarLat, subsolarLon } = getSolarPosition(new Date());
       const rad = (subsolarLon * Math.PI) / 180;
@@ -891,27 +1049,46 @@ export class PolarSceneController {
   }
 
   private repositionMarkers(): void {
-    const ex = this.config.verticalExaggeration;
-    const landScale = LAND_ELEV_SCALE * ex;
-    const bathyScale = BATHY_ELEV_SCALE * ex;
+    const bedrockCutaway = this.isBedrockCutaway();
+    const targetMesh = bedrockCutaway ? this.bedrockMesh : this.iceMesh;
+    const targetGroupY = bedrockCutaway ? this.bedrockGroup.position.y : this.iceGroup.position.y;
+    const savedParentY = targetMesh.parent ? targetMesh.parent.position.y : 0;
+    this.scene.updateMatrixWorld(true);
+    this.raycaster.layers.set(0);
+
+    const exactLocalY = (x: number, z: number): number => {
+      this._rayOrigin.set(x, 12, z);
+      this.raycaster.set(this._rayOrigin, this._rayDown);
+      const hits = this.raycaster.intersectObject(targetMesh, false);
+      if (hits.length > 0) {
+        return hits[0].point.y - savedParentY;
+      }
+      return this.getTerrainSurfaceLocalY(x, z, bedrockCutaway);
+    };
 
     for (const entry of this.markerEntries) {
       if (entry.kind === 'lake') {
-        const bedM = sampleGridBilinear(this.grid.bedrockM, this.grid.res, entry.x, entry.z);
-        entry.mesh.position.y =
-          (bedM >= 0 ? bedM * landScale : Math.max(-0.92, bedM * bathyScale * 0.88)) + 0.02;
+        const bedY = this.getTerrainSurfaceLocalY(entry.x, entry.z, true);
+        entry.mesh.position.y = bedY + 0.02;
       } else if (entry.kind === 'iceberg') {
         entry.mesh.position.y = 0.08;
       } else if (entry.kind === 'wildlife' && entry.subKind === 'whale') {
-        entry.mesh.position.y = 0.04;
+        entry.mesh.position.y = bedrockCutaway ? this.getTerrainSurfaceLocalY(entry.x, entry.z, true) + 0.04 : 0.04;
       } else if (entry.kind === 'wildlife' && entry.subKind === 'albatross') {
-        const iceM = sampleGridBilinear(this.grid.iceSurfaceM, this.grid.res, entry.x, entry.z);
-        entry.mesh.position.y = (iceM > 1 ? 0.05 + iceM * landScale : 0.06) + 0.65;
+        entry.mesh.position.y = exactLocalY(entry.x, entry.z) + 0.65;
+      } else if (entry.kind === 'station') {
+        const groundY = exactLocalY(entry.x, entry.z);
+        const minSurfaceY = !bedrockCutaway && this.seaIceMesh.visible ? 0.072 : -99;
+        entry.mesh.position.y = Math.max(groundY, minSurfaceY) + (bedrockCutaway ? 0.002 : 0.002);
       } else {
-        const iceM = sampleGridBilinear(this.grid.iceSurfaceM, this.grid.res, entry.x, entry.z);
-        entry.mesh.position.y = iceM > 1 ? 0.05 + iceM * landScale : 0.065;
+        // Penguins, seals, and ice cores sit flush on active terrain (bedrock or ice)
+        entry.mesh.position.y = exactLocalY(entry.x, entry.z) + (bedrockCutaway ? 0.008 : 0.004);
       }
     }
+
+    this.stationsGroup.position.y = targetGroupY;
+    this.wildlifeGroup.position.y = targetGroupY;
+    this.coresGroup.position.y = targetGroupY;
   }
 
   public setCameraPreset(preset: CameraPreset): void {
@@ -929,8 +1106,22 @@ export class PolarSceneController {
     this.iceWireMesh.visible = showWire && iceVisible;
     this.bedrockWireMesh.visible = showWire && (!iceVisible || this.config.baseMode === 'bedrock');
 
-    if (showWire) {
+    const isInfra = this.config.baseMode === 'infragreen';
+    this.iceWireMat.color.setHex(isInfra ? 0x4ade80 : 0x38bdf8);
+
+    if (isInfra) {
+      this.iceMat.color.setHex(showWire ? 0x166534 : 0xdcfce7);
+      this.iceMat.emissive.setHex(0x0b3d20);
+      this.iceMat.emissiveIntensity = showWire ? 0.25 : 0.42;
+      this.iceMat.roughness = 0.92;
+      this.seaIceMat.color.setHex(0x34d399);
+      this.seaIceMat.opacity = showWire ? 0.42 : 0.62;
+      this.bedrockMat.color.setHex(0x22c55e);
+      this.cloudMat.opacity = this.config.cloudOpacity * (isFpv ? 0.22 : 0.36);
+    } else if (showWire) {
       this.iceMat.color.setHex(0x112238);
+      this.iceMat.emissive.setHex(0x000000);
+      this.iceMat.emissiveIntensity = 0;
       this.iceMat.roughness = 0.96;
       this.seaIceMat.color.setHex(0x152c46);
       this.seaIceMat.opacity = 0.56;
@@ -939,6 +1130,8 @@ export class PolarSceneController {
     } else if (isFpv) {
       // Soften bright snow glare in FPV even when wireframe is unchecked
       this.iceMat.color.setHex(0x7895b5);
+      this.iceMat.emissive.setHex(0x000000);
+      this.iceMat.emissiveIntensity = 0;
       this.iceMat.roughness = 0.95;
       this.seaIceMat.color.setHex(0x80a2c4);
       this.seaIceMat.opacity = 0.72;
@@ -946,6 +1139,8 @@ export class PolarSceneController {
       this.cloudMat.opacity = this.config.cloudOpacity * 0.45;
     } else {
       this.iceMat.color.setHex(0xffffff);
+      this.iceMat.emissive.setHex(0x000000);
+      this.iceMat.emissiveIntensity = 0;
       this.iceMat.roughness = 1.0;
       this.seaIceMat.color.setHex(0xffffff);
       this.seaIceMat.opacity = 0.88;
@@ -961,7 +1156,7 @@ export class PolarSceneController {
       this.camGoalTarget = null;
     }
     if (mode === 'vehicle-chase' && !this.vehicleActive) {
-      this.vehicleCamMode = 'fpv';
+      this.vehicleCamMode = 'chase';
     }
     this.syncTerrainVisualStyle();
   }
@@ -972,8 +1167,8 @@ export class PolarSceneController {
       if (typeof lat === 'number' && typeof lon === 'number') {
         this.spawnVehicleAtLatLon(lat, lon);
       }
-      this.vehicleCamMode = 'fpv';
-      this.vehicleGroup.visible = false;
+      this.vehicleCamMode = 'chase';
+      this.vehicleGroup.visible = true;
       this.config.liveCamera = 'vehicle-chase';
       this.camGoalPos = null;
       this.camGoalTarget = null;
@@ -1062,6 +1257,26 @@ export class PolarSceneController {
     }
   }
 
+  public spawnPenguinHuddleAtLatLon(lat: number, lon: number): void {
+    const [x, z] = latLonToXZ(lat, lon);
+    const lift = this.explodeCurrent * 2.15;
+    this.penguinHuddleGroup.position.set(x, lift, z);
+    const camDx = this.camera.position.x - x;
+    const camDz = this.camera.position.z - z;
+    this.penguinHuddleGroup.rotation.y = Math.atan2(camDx, camDz);
+    this.penguinHuddleGroup.visible = true;
+
+    this.repositionPenguinHuddle();
+    for (let i = 0; i < this.penguinHuddleEntries.length; i++) {
+      const p = this.penguinHuddleEntries[i];
+      this.penguinKnockTimers[i] = 0;
+      this.penguinCooldowns[i] = 0;
+      p.group.position.x = p.baseX;
+      p.group.position.z = p.baseZ;
+      p.group.rotation.set(0, p.baseYaw, 0);
+    }
+  }
+
   public setVehicleCameraMode(mode: VehicleCameraMode): void {
     this.vehicleCamMode = mode;
     this.vehicleGroup.visible = this.vehicleActive && mode !== 'fpv';
@@ -1091,7 +1306,14 @@ export class PolarSceneController {
     this.vehicleYaw = Math.atan2(-x, -z);
     if (this.vehicleKind === 'twin-otter') {
       this.aircraftAlt = Math.max(0.55, this.aircraftAlt);
+    } else {
+      this.aircraftAlt = 0;
     }
+    const surf = this.getSurfaceWorldY(x, z, true);
+    const targetY =
+      this.vehicleKind === 'twin-otter' ? surf.y + this.aircraftAlt : surf.y + 0.0005;
+    this.vehicleGroup.position.set(x, targetY, z);
+    this.vehicleGroup.rotation.set(0, this.vehicleYaw, 0, 'YXZ');
     this.emitVehicleTelemetry(true);
   }
 
@@ -1107,25 +1329,68 @@ export class PolarSceneController {
     this.vehicleAnalog.steer = clamp(steer, -1, 1);
   }
 
-  private getSurfaceWorldY(x: number, z: number): { y: number; zone: string; elevM: number } {
+  private getSurfaceWorldY(
+    x: number,
+    z: number,
+    exactRaycast = false
+  ): { y: number; zone: string; elevM: number } {
     const ex = this.config.verticalExaggeration;
     const landScale = LAND_ELEV_SCALE * ex;
     const bathyScale = BATHY_ELEV_SCALE * ex;
-    if (this.config.baseMode === 'bedrock' && this.config.explodeAmount < 0.08) {
+    const bedrockCutaway = this.isBedrockCutaway();
+
+    if (bedrockCutaway) {
       const bedM = sampleGridBilinear(this.grid.bedrockM, this.grid.res, x, z);
-      const y = bedM >= 0 ? bedM * landScale : Math.max(-0.92, bedM * bathyScale * 0.88);
-      return { y: y - 0.35 * this.explodeCurrent, zone: bedM >= 0 ? 'Bedrock' : 'Basin', elevM: bedM };
+      let y = (bedM >= 0 ? bedM * landScale : Math.max(-0.92, bedM * bathyScale * 0.88)) - 0.35 * this.explodeCurrent;
+      if (exactRaycast) {
+        this._rayOrigin.set(x, 12, z);
+        this.raycaster.layers.set(0);
+        this.raycaster.set(this._rayOrigin, this._rayDown);
+        const hits = this.raycaster.intersectObject(this.bedrockMesh, false);
+        if (hits.length > 0) {
+          y = hits[0].point.y;
+        }
+      }
+      return { y, zone: bedM >= 0 ? 'Bedrock' : 'Basin', elevM: bedM };
     }
+
     const iceM = sampleGridBilinear(this.grid.iceSurfaceM, this.grid.res, x, z);
     const lift = 2.15 * this.explodeCurrent;
+    const seaIceY = 0.072 + lift;
+    const oceanY = this.oceanMesh.position.y;
+    const waterY = this.seaIceMesh.visible ? seaIceY : oceanY;
+
     if (iceM > 1) {
+      let y = 0.05 + iceM * landScale + lift;
+      if (exactRaycast) {
+        this._rayOrigin.set(x, 12, z);
+        this.raycaster.layers.set(0);
+        this.raycaster.set(this._rayOrigin, this._rayDown);
+        const hits = this.raycaster.intersectObject(this.iceMesh, false);
+        if (hits.length > 0) {
+          y = hits[0].point.y;
+        }
+      }
+      if (this.seaIceMesh.visible && y < seaIceY) {
+        y = seaIceY;
+      }
       return {
-        y: 0.05 + iceM * landScale + lift,
+        y,
         zone: iceM < 120 ? 'Ice Shelf' : 'Ice Sheet',
         elevM: iceM,
       };
     }
-    return { y: 0.072 + lift, zone: 'Sea Ice / Ocean', elevM: 0 };
+
+    if (exactRaycast) {
+      this._rayOrigin.set(x, 12, z);
+      this.raycaster.layers.set(0);
+      this.raycaster.set(this._rayOrigin, this._rayDown);
+      const hits = this.raycaster.intersectObject(this.iceMesh, false);
+      if (hits.length > 0 && hits[0].point.y > waterY) {
+        return { y: hits[0].point.y, zone: 'Coastline', elevM: 0 };
+      }
+    }
+    return { y: waterY, zone: this.seaIceMesh.visible ? 'Sea Ice' : 'Ocean', elevM: 0 };
   }
 
   private emitVehicleTelemetry(force = false): void {
@@ -1154,6 +1419,7 @@ export class PolarSceneController {
     );
 
     // Find nearest research station & bearing in world XZ plane
+    let nearestStationId = 'union-glacier';
     let nearestStationName = 'Union Glacier';
     let nearestStationDistKm = 0;
     let nearestStationBearingDeg = 0;
@@ -1166,6 +1432,7 @@ export class PolarSceneController {
       const sq = dx * dx + dz * dz;
       if (sq < bestSq) {
         bestSq = sq;
+        nearestStationId = st.id;
         nearestStationName = st.shortName;
         nearestStationDistKm = Math.round(Math.sqrt(sq) * 395);
         nearestStationBearingDeg = Math.round(((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360);
@@ -1192,6 +1459,7 @@ export class PolarSceneController {
       windDirDeg: probe.windDirDeg,
       iceThicknessM: probe.iceThicknessM,
       solarElevDeg: probe.solarElevDeg,
+      nearestStationId,
       nearestStationName,
       nearestStationDistKm,
       nearestStationBearingDeg,
@@ -1248,7 +1516,7 @@ export class PolarSceneController {
       this.vehicleZ = nextZ;
     }
 
-    const surf = this.getSurfaceWorldY(this.vehicleX, this.vehicleZ);
+    const surf = this.getSurfaceWorldY(this.vehicleX, this.vehicleZ, true);
 
     if (isAir) {
       const altInput = (k.up ? 1 : 0) - (k.down ? 1 : 0);
@@ -1267,24 +1535,24 @@ export class PolarSceneController {
       this.twinOtterRig.rightProp.rotation.z -= propSpin;
       this.twinOtterRig.beacon.visible = Math.sin(this.simTime * 6.5) > 0;
     } else {
-      // Snowcat hugs terrain slope cleanly via finite-difference normal
+      // Snowcat hugs exact terrain mesh slope cleanly via finite-difference probes
       const probeDist = 0.16;
       const fx = Math.sin(this.vehicleYaw) * probeDist;
       const fz = Math.cos(this.vehicleYaw) * probeDist;
       const rx = Math.cos(this.vehicleYaw) * probeDist;
       const rz = -Math.sin(this.vehicleYaw) * probeDist;
 
-      const hF = this.getSurfaceWorldY(this.vehicleX + fx, this.vehicleZ + fz).y;
-      const hB = this.getSurfaceWorldY(this.vehicleX - fx, this.vehicleZ - fz).y;
-      const hR = this.getSurfaceWorldY(this.vehicleX + rx, this.vehicleZ + rz).y;
-      const hL = this.getSurfaceWorldY(this.vehicleX - rx, this.vehicleZ - rz).y;
+      const hF = this.getSurfaceWorldY(this.vehicleX + fx, this.vehicleZ + fz, false).y;
+      const hB = this.getSurfaceWorldY(this.vehicleX - fx, this.vehicleZ - fz, false).y;
+      const hR = this.getSurfaceWorldY(this.vehicleX + rx, this.vehicleZ + rz, false).y;
+      const hL = this.getSurfaceWorldY(this.vehicleX - rx, this.vehicleZ - rz, false).y;
 
       const targetPitch = clamp(-Math.atan2(hF - hB, probeDist * 2), -0.45, 0.45);
       const targetRoll = clamp(Math.atan2(hL - hR, probeDist * 2), -0.35, 0.35);
       this.vehiclePitch = THREE.MathUtils.damp(this.vehiclePitch, targetPitch, 10.0, dt);
       this.vehicleRoll = THREE.MathUtils.damp(this.vehicleRoll, targetRoll, 10.0, dt);
 
-      this.vehicleGroup.position.set(this.vehicleX, surf.y + 0.005, this.vehicleZ);
+      this.vehicleGroup.position.set(this.vehicleX, surf.y + 0.0005, this.vehicleZ);
 
       // Rotate bogie wheels proportional to track travel
       const wheelDelta = this.vehicleSpeed * dt * 18.0;
@@ -1295,7 +1563,11 @@ export class PolarSceneController {
       this.snowcatRig.beaconMat.emissiveIntensity = Math.sin(this.simTime * 8.0) > 0.25 ? 2.4 : 0.35;
       const glowMat = this.snowcatRig.headlightGlow.material as THREE.MeshBasicMaterial;
       glowMat.opacity =
-        this.config.lighting === 'polar-night' || this.config.lighting === 'golden-rim' ? 0.3 : 0.14;
+        this.config.lighting === 'polar-night'
+          ? 0.2
+          : this.config.lighting === 'golden-rim'
+            ? 0.1
+            : 0.03;
     }
 
     this.vehicleGroup.rotation.order = 'YXZ';
@@ -1373,10 +1645,7 @@ export class PolarSceneController {
 
   public flyToLatLon(lat: number, lon: number): void {
     const [x, z] = latLonToXZ(lat, lon);
-    const iceM = sampleGridBilinear(this.grid.iceSurfaceM, this.grid.res, x, z);
-    const y =
-      (iceM > 1 ? 0.05 + iceM * LAND_ELEV_SCALE * this.config.verticalExaggeration : 0.06) +
-      this.explodeCurrent * 2.15;
+    const y = this.getSurfaceWorldY(x, z, true).y;
     this.camGoalTarget = new THREE.Vector3(x, y, z);
 
     const dirX = x === 0 && z === 0 ? 0 : x / Math.hypot(x, z);
@@ -1386,15 +1655,197 @@ export class PolarSceneController {
 
   public flyCloseToFeature(lat: number, lon: number, dist = 1.35): void {
     const [x, z] = latLonToXZ(lat, lon);
-    const iceM = sampleGridBilinear(this.grid.iceSurfaceM, this.grid.res, x, z);
-    const y =
-      (iceM > 1 ? 0.05 + iceM * LAND_ELEV_SCALE * this.config.verticalExaggeration : 0.065) +
-      this.explodeCurrent * 2.15;
+    const y = this.getSurfaceWorldY(x, z, true).y;
     this.camGoalTarget = new THREE.Vector3(x, y + 0.08, z);
 
     const dirX = x === 0 && z === 0 ? 0 : x / Math.hypot(x, z);
     const dirZ = x === 0 && z === 0 ? 1 : z / Math.hypot(x, z);
     this.camGoalPos = new THREE.Vector3(x + dirX * dist, y + Math.max(0.45, dist * 0.42), z + dirZ * dist);
+  }
+
+  public centerCameraAtLatLon(lat: number, lon: number): void {
+    const [x, z] = latLonToXZ(lat, lon);
+    const y = this.getSurfaceWorldY(x, z, true).y;
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    if (offset.length() > 24) {
+      offset.setLength(11.5);
+    }
+    this.camGoalTarget = new THREE.Vector3(x, y, z);
+    this.camGoalPos = new THREE.Vector3(x + offset.x, Math.max(y + 1.2, y + offset.y), z + offset.z);
+  }
+
+  private resolveFeatureLatLon(feat: SelectedFeature): [number, number] | null {
+    if (feat.kind === 'station') {
+      const s = RESEARCH_STATIONS.find((x) => x.id === feat.id);
+      return s ? [s.lat, s.lon] : null;
+    }
+    if (feat.kind === 'lake') {
+      const l = SUBGLACIAL_LAKES.find((x) => x.id === feat.id);
+      return l ? [l.lat, l.lon] : null;
+    }
+    if (feat.kind === 'wildlife') {
+      const w = WILDLIFE_SITES.find((x) => x.id === feat.id);
+      return w ? [w.lat, w.lon] : null;
+    }
+    if (feat.kind === 'core') {
+      const c = ICE_CORE_SITES.find((x) => x.id === feat.id);
+      return c ? [c.lat, c.lon] : null;
+    }
+    const b = ICEBERGS.find((x) => x.id === feat.id);
+    return b ? [b.lat, b.lon] : null;
+  }
+
+  private findNearestStationSummary(lat: number, lon: number) {
+    const lat1 = (lat * Math.PI) / 180;
+    const lon1 = (lon * Math.PI) / 180;
+    let best = RESEARCH_STATIONS[0];
+    let bestKm = Infinity;
+    for (let i = 0; i < RESEARCH_STATIONS.length; i++) {
+      const st = RESEARCH_STATIONS[i];
+      const lat2 = (st.lat * Math.PI) / 180;
+      const dLat = lat2 - lat1;
+      const dLon = (st.lon * Math.PI) / 180 - lon1;
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+      const km = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+      if (km < bestKm) {
+        bestKm = km;
+        best = st;
+      }
+    }
+    return {
+      id: best.id,
+      shortName: best.shortName,
+      name: best.name,
+      country: best.country,
+      lat: best.lat,
+      lon: best.lon,
+      distKm: Math.round(bestKm),
+      hasWebcam: LIVE_CAM_STATION_IDS.has(best.id),
+    };
+  }
+
+  public buildContextMenuForStation(
+    stationId: string,
+    clientX: number,
+    clientY: number
+  ): AtlasContextMenuPayload | null {
+    const st = RESEARCH_STATIONS.find((s) => s.id === stationId);
+    if (!st) return null;
+    const [wx, wz] = latLonToXZ(st.lat, st.lon);
+    return {
+      clientX,
+      clientY,
+      lat: st.lat,
+      lon: st.lon,
+      worldX: wx,
+      worldZ: wz,
+      onDisc: Math.hypot(wx, wz) <= R_DISC,
+      probe: buildProbeReading(wx, wz, this.config.month, this.simTime, this.liveWeather),
+      hitFeature: { kind: 'station', id: st.id },
+      nearestStation: {
+        id: st.id,
+        shortName: st.shortName,
+        name: st.name,
+        country: st.country,
+        lat: st.lat,
+        lon: st.lon,
+        distKm: 0,
+        hasWebcam: LIVE_CAM_STATION_IDS.has(st.id),
+      },
+    };
+  }
+
+  private emitContextMenuAt(clientX: number, clientY: number): void {
+    if (!this.callbacks.onContextMenu) return;
+    const now = performance.now();
+    if (now - this.lastContextEmitTs < 350) return;
+    this.lastContextEmitTs = now;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    _vec2.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _vec2.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.layers.set(1);
+    this.raycaster.setFromCamera(_vec2, this.camera);
+    const activeProxies = this.markerEntries
+      .filter((e) => {
+        if (e.kind === 'station') return this.config.layers.stations;
+        if (e.kind === 'lake') return this.config.layers.subglacialLakes;
+        if (e.kind === 'wildlife') return this.config.layers.wildlife;
+        if (e.kind === 'core') return this.config.layers.iceCores;
+        if (e.kind === 'iceberg') return this.config.layers.icebergs;
+        return false;
+      })
+      .map((e) => e.hitProxy);
+    const featureHits = this.raycaster.intersectObjects(activeProxies, false);
+    const hitFeature =
+      featureHits.length > 0 ? (featureHits[0].object.userData as SelectedFeature) : null;
+
+    this.raycaster.layers.set(0);
+    this.raycaster.setFromCamera(_vec2, this.camera);
+
+    const pickTarget =
+      this.config.baseMode === 'bedrock' && this.config.explodeAmount < 0.08
+        ? this.bedrockMesh
+        : this.iceMesh;
+    const terrainHits = this.raycaster.intersectObjects(
+      [pickTarget, this.seaIceMesh, this.oceanMesh],
+      false
+    );
+
+    let worldX = this.controls.target.x;
+    let worldZ = this.controls.target.z;
+    let onDisc = false;
+
+    if (hitFeature) {
+      const coords = this.resolveFeatureLatLon(hitFeature);
+      if (coords) {
+        const [fx, fz] = latLonToXZ(coords[0], coords[1]);
+        worldX = fx;
+        worldZ = fz;
+        onDisc = Math.hypot(fx, fz) <= R_DISC;
+      }
+    } else if (terrainHits.length > 0) {
+      const pt = terrainHits[0].point;
+      worldX = pt.x;
+      worldZ = pt.z;
+      onDisc = Math.hypot(pt.x, pt.z) <= R_DISC;
+    } else {
+      const dir = this.raycaster.ray.direction;
+      const org = this.raycaster.ray.origin;
+      if (Math.abs(dir.y) > 0.001) {
+        const tPlane = -org.y / dir.y;
+        if (tPlane > 0) {
+          worldX = org.x + dir.x * tPlane;
+          worldZ = org.z + dir.z * tPlane;
+          onDisc = Math.hypot(worldX, worldZ) <= R_DISC;
+        }
+      }
+    }
+
+    const r = Math.hypot(worldX, worldZ);
+    if (r > R_DISC - 0.15) {
+      const scale = (R_DISC - 0.15) / r;
+      worldX *= scale;
+      worldZ *= scale;
+    }
+    const [lat, lon] = xzToLatLon(worldX, worldZ);
+    const probe = buildProbeReading(worldX, worldZ, this.config.month, this.simTime, this.liveWeather);
+    const nearestStation = this.findNearestStationSummary(lat, lon);
+
+    this.callbacks.onContextMenu({
+      clientX,
+      clientY,
+      lat,
+      lon,
+      worldX,
+      worldZ,
+      onDisc,
+      probe,
+      hitFeature,
+      nearestStation,
+    });
   }
 
   private bindEvents(): void {
@@ -1403,9 +1854,26 @@ export class PolarSceneController {
     dom.addEventListener('pointermove', this.handlePointerMove);
     dom.addEventListener('pointerdown', this.handlePointerDown);
     dom.addEventListener('pointerup', this.handlePointerUp);
+    dom.addEventListener('pointercancel', this.handlePointerCancel);
     dom.addEventListener('pointerleave', this.handlePointerLeave);
+    dom.addEventListener('contextmenu', this.handleContextMenu);
     dom.addEventListener('webglcontextlost', this.handleContextLost);
   }
+
+  private clearLongPress = (): void => {
+    if (this.longPressTimer !== null) {
+      window.clearTimeout(this.longPressTimer);
+      this.longPressTimer = null;
+    }
+  };
+
+  private handleContextMenu = (ev: MouseEvent): void => {
+    ev.preventDefault();
+    const dx = ev.clientX - this.pointerDownPos.x;
+    const dy = ev.clientY - this.pointerDownPos.y;
+    if (dx * dx + dy * dy > 49) return;
+    this.emitContextMenuAt(ev.clientX, ev.clientY);
+  };
 
   private handleContextLost = (ev: Event): void => {
     ev.preventDefault();
@@ -1423,14 +1891,42 @@ export class PolarSceneController {
   private handlePointerDown = (ev: PointerEvent): void => {
     this.pointerDownPos.x = ev.clientX;
     this.pointerDownPos.y = ev.clientY;
+    this.clearLongPress();
+    if (ev.pointerType === 'touch') {
+      this.activeTouchPointers += 1;
+      if (this.activeTouchPointers === 1 && ev.isPrimary && this.callbacks.onContextMenu) {
+        const cx = ev.clientX;
+        const cy = ev.clientY;
+        this.longPressTimer = window.setTimeout(() => {
+          this.longPressTimer = null;
+          this.emitContextMenuAt(cx, cy);
+        }, 560);
+      }
+    }
+  };
+
+  private handlePointerCancel = (ev: PointerEvent): void => {
+    if (ev.pointerType === 'touch') {
+      this.activeTouchPointers = Math.max(0, this.activeTouchPointers - 1);
+    }
+    this.clearLongPress();
   };
 
   private handlePointerLeave = (): void => {
+    this.clearLongPress();
     this.probeReticle.visible = false;
     this.callbacks.onHoverProbe(null);
   };
 
   private handlePointerMove = (ev: PointerEvent): void => {
+    if (this.longPressTimer !== null) {
+      const dx = ev.clientX - this.pointerDownPos.x;
+      const dy = ev.clientY - this.pointerDownPos.y;
+      if (dx * dx + dy * dy > 64) {
+        this.clearLongPress();
+      }
+    }
+
     const now = performance.now();
     if (now - this.lastProbeTs < 48) return;
     this.lastProbeTs = now;
@@ -1466,6 +1962,12 @@ export class PolarSceneController {
   };
 
   private handlePointerUp = (ev: PointerEvent): void => {
+    if (ev.pointerType === 'touch') {
+      this.activeTouchPointers = Math.max(0, this.activeTouchPointers - 1);
+    }
+    this.clearLongPress();
+    if (ev.button === 2) return;
+
     const dx = ev.clientX - this.pointerDownPos.x;
     const dy = ev.clientY - this.pointerDownPos.y;
     if (dx * dx + dy * dy > 36) return;
@@ -1523,12 +2025,7 @@ export class PolarSceneController {
     } else if (mode === 'station-cam') {
       const st = RESEARCH_STATIONS.find((s) => s.id === this.activeStationId) || RESEARCH_STATIONS[0];
       const [sx, sz] = latLonToXZ(st.lat, st.lon);
-      const groundY =
-        (sampleGridBilinear(this.grid.iceSurfaceM, this.grid.res, sx, sz) *
-          LAND_ELEV_SCALE *
-          this.config.verticalExaggeration +
-          0.08) +
-        exLift;
+      const groundY = this.getSurfaceWorldY(sx, sz, false).y + 0.03;
       const pan = Math.sin(t * 0.16) * 0.5;
       const lookAng = Math.atan2(-sx, -sz) + pan;
       _camGoal.set(sx - Math.sin(lookAng) * 0.45, groundY + 0.52, sz - Math.cos(lookAng) * 0.45);
@@ -1542,14 +2039,16 @@ export class PolarSceneController {
       let speedAlpha = 6.5;
 
       if (this.vehicleCamMode === 'fpv') {
-        // Unobstructed driver/pilot eye position aligned with cockpit height & zero near clipping
-        const fwdOffset = isAir ? 0.08 : 0.036;
-        const eyeHeight = isAir ? 0.135 : 0.072;
-        const lookDist = isAir ? 1.9 : 1.35;
-        const lookY = isAir ? vy + 0.075 - this.vehiclePitch * 0.8 : vy + 0.044 - this.vehiclePitch * 0.6;
+        // Zoomed-in cockpit eye framing the dancing penguins right in front of the Snowcat blade and nearby stations
+        const fwdOffset = isAir ? 0.1 : 0.055;
+        const eyeHeight = isAir ? 0.15 : 0.096;
+        const lookDist = isAir ? 1.45 : 0.68;
+        const lookY = isAir
+          ? vy + 0.038 - this.vehiclePitch * 0.85
+          : vy + 0.024 - this.vehiclePitch * 0.65;
         _camGoal.set(this.vehicleX + sinY * fwdOffset, vy + eyeHeight, this.vehicleZ + cosY * fwdOffset);
         _tgtGoal.set(this.vehicleX + sinY * lookDist, lookY, this.vehicleZ + cosY * lookDist);
-        targetFov = isAir ? 66 : 68;
+        targetFov = isAir ? 50 : 45;
         speedAlpha = 14.0;
       } else if (this.vehicleCamMode === 'overview') {
         const dist = isAir ? 3.2 : 2.6;
@@ -1559,16 +2058,16 @@ export class PolarSceneController {
         targetFov = 45;
         speedAlpha = 5.5;
       } else {
-        const dist = isAir ? 0.92 : 0.48;
-        const height = isAir ? 0.36 : 0.21;
-        const lookAhead = isAir ? 0.55 : 0.26;
+        const dist = isAir ? 0.86 : 0.44;
+        const height = isAir ? 0.30 : 0.19;
+        const lookAhead = isAir ? 0.55 : 0.28;
         _camGoal.set(this.vehicleX - sinY * dist, vy + height, this.vehicleZ - cosY * dist);
-        _tgtGoal.set(this.vehicleX + sinY * lookAhead, vy + 0.06, this.vehicleZ + cosY * lookAhead);
-        targetFov = 45;
-        speedAlpha = 7.0;
+        _tgtGoal.set(this.vehicleX + sinY * lookAhead, vy + 0.055, this.vehicleZ + cosY * lookAhead);
+        targetFov = 44;
+        speedAlpha = 7.5;
       }
 
-      const targetNear = this.vehicleCamMode === 'fpv' ? 0.02 : 0.15;
+      const targetNear = this.vehicleCamMode === 'fpv' ? 0.015 : 0.12;
       if (Math.abs(this.camera.fov - targetFov) > 0.15 || Math.abs(this.camera.near - targetNear) > 0.005) {
         this.camera.fov = lerp(this.camera.fov, targetFov, 1 - Math.exp(-8 * dt));
         this.camera.near = targetNear;
@@ -1598,8 +2097,11 @@ export class PolarSceneController {
     const h = this.container.clientHeight || window.innerHeight;
     const showPlaces = this.config.layers.labels;
     const showStations = this.config.layers.stationLabels && this.config.layers.stations;
-    const ex = this.config.verticalExaggeration;
-    const lift = this.explodeCurrent * 2.15;
+    const bedrockCutaway = this.isBedrockCutaway();
+    const isFpv = this.vehicleActive && this.vehicleCamMode !== 'overview';
+    const isCompact = w < 768;
+    const minColX = isCompact ? 68 : 76;
+    const minColY = isCompact ? 17 : 19;
 
     for (let i = 0; i < this.placeProjCache.length; i++) {
       const item = this.placeProjCache[i];
@@ -1608,14 +2110,16 @@ export class PolarSceneController {
         out.visible = false;
         continue;
       }
+      // Keep FPV windshield unobstructed: hide minor place labels during close ground/air driving
+      if (isFpv && item.tier !== 'continent' && item.tier !== 'africa-country') {
+        out.visible = false;
+        continue;
+      }
       if (item.isAfrica) {
         _proj.set(item.x, item.elevY ?? 0.3, item.z);
       } else {
-        const elev =
-          this.config.baseMode === 'bedrock'
-            ? Math.max(0, sampleGridBilinear(this.grid.bedrockM, this.grid.res, item.x, item.z))
-            : sampleGridBilinear(this.grid.iceSurfaceM, this.grid.res, item.x, item.z);
-        _proj.set(item.x, 0.18 + elev * LAND_ELEV_SCALE * ex + lift, item.z);
+        const y = this.getTerrainSurfaceLocalY(item.x, item.z, bedrockCutaway) + (bedrockCutaway ? this.bedrockGroup.position.y : this.iceGroup.position.y) + 0.14;
+        _proj.set(item.x, y, item.z);
       }
       _proj.project(this.camera);
       out.visible = _proj.z >= -1 && _proj.z <= 1 && Math.abs(_proj.x) <= 1.05 && Math.abs(_proj.y) <= 1.05;
@@ -1632,6 +2136,7 @@ export class PolarSceneController {
       selectedIdx = this.stationProjCache.findIndex((s) => s.id === this.selectedFeature?.id);
     }
 
+    const groupOffsetY = bedrockCutaway ? this.bedrockGroup.position.y : this.iceGroup.position.y;
     const placeStation = (i: number, force: boolean) => {
       const item = this.stationProjCache[i];
       const out = this.projectedStations[i];
@@ -1639,18 +2144,30 @@ export class PolarSceneController {
         out.visible = false;
         return;
       }
-      const elev = sampleGridBilinear(this.grid.iceSurfaceM, this.grid.res, item.x, item.z);
-      _proj.set(item.x, 0.4 + elev * LAND_ELEV_SCALE * ex + lift, item.z);
+      const baseY = this.getTerrainSurfaceLocalY(item.x, item.z, bedrockCutaway) + groupOffsetY;
+      // Match station flag labels cleanly above the architectural station flagpoles
+      const rawDist = this.camera.position.distanceTo(_vec3.set(item.x, baseY, item.z));
+      const proxT = clamp((rawDist - 0.55) / 3.0, 0, 1);
+      const nearLift = item.isCam ? 0.24 : 0.18;
+      const farLift = item.isCam ? 0.36 : 0.26;
+      const anchorY = baseY + lerp(nearLift, farLift, proxT);
+      _proj.set(item.x, anchorY, item.z);
       _proj.project(this.camera);
-      const dist = this.camera.position.distanceTo(
-        _vec3.set(item.x, 0.4 + elev * LAND_ELEV_SCALE * ex + lift, item.z)
-      );
+      const dist = this.camera.position.distanceTo(_vec3.set(item.x, anchorY, item.z));
+      const allowedDist = isFpv
+        ? item.isCam
+          ? 16.0
+          : item.priority === 2
+            ? 4.6
+            : 2.8
+        : item.maxDist;
+
       if (
         _proj.z < -1 ||
         _proj.z > 1 ||
         Math.abs(_proj.x) > 1.04 ||
         Math.abs(_proj.y) > 1.04 ||
-        (!force && dist > item.maxDist)
+        (!force && dist > allowedDist)
       ) {
         out.visible = false;
         return;
@@ -1661,7 +2178,7 @@ export class PolarSceneController {
       if (!force) {
         for (let k = 0; k < this.placedLabelXY.length; k++) {
           const prev = this.placedLabelXY[k];
-          if (Math.abs(sx - prev.x) < 62 && Math.abs(sy - prev.y) < 18) {
+          if (Math.abs(sx - prev.x) < minColX && Math.abs(sy - prev.y) < minColY) {
             out.visible = false;
             return;
           }
@@ -1727,17 +2244,22 @@ export class PolarSceneController {
     );
 
     const ex = this.explodeCurrent;
+    const bedrockCutaway = this.isBedrockCutaway();
     this.bedrockGroup.position.y = -0.35 * ex;
     this.oceanMesh.position.y = 0.035 + 0.42 * ex;
     this.currentSystem.group.position.y = 0.05 + 0.65 * ex;
     this.iceGroup.position.y = 2.15 * ex;
+    const markerGroupY = bedrockCutaway ? this.bedrockGroup.position.y : this.iceGroup.position.y;
+    this.stationsGroup.position.y = markerGroupY;
+    this.wildlifeGroup.position.y = markerGroupY;
+    this.coresGroup.position.y = markerGroupY;
     this.windSystem.object.position.y = 3.15 * ex;
     this.isobarsGroup.position.y = 0.28 + 3.45 * ex;
     this.cloudMesh.position.y = 1.65 + 3.25 * ex;
     this.auroraMesh.position.y = 3.95 * ex;
 
     this.oceanMat.opacity =
-      this.config.baseMode === 'bedrock' ? lerp(0.24, 0.28, ex) : lerp(0.32, 0.22, ex);
+      this.config.baseMode === 'bedrock' ? lerp(0.14, 0.24, ex) : lerp(0.32, 0.22, ex);
 
     if (this.config.layers.winds) {
       this.windSystem.update(
@@ -1800,18 +2322,21 @@ export class PolarSceneController {
       }
     }
 
-    // Expressive dancing penguin troupe summoned ahead of the Snowcat (always grounded to live terrain Y)
+    // Expressive dancing penguin troupe summoned ahead of the Snowcat (always grounded to exact active terrain mesh)
     if (this.penguinHuddleGroup.visible) {
       const lift = ex * 2.15;
       this.penguinHuddleGroup.position.y = lift;
       const cosH = Math.cos(this.penguinHuddleGroup.rotation.y);
       const sinH = Math.sin(this.penguinHuddleGroup.rotation.y);
       const t = this.simTime;
+      const exactCenterDelta =
+        this.getSurfaceWorldY(this.vehicleX, this.vehicleZ, true).y -
+        this.getSurfaceWorldY(this.vehicleX, this.vehicleZ, false).y;
       for (let i = 0; i < this.penguinHuddleEntries.length; i++) {
         const p = this.penguinHuddleEntries[i];
         const wx = this.penguinHuddleGroup.position.x + p.baseX * cosH + p.baseZ * sinH;
         const wz = this.penguinHuddleGroup.position.z - p.baseX * sinH + p.baseZ * cosH;
-        const by = this.getSurfaceWorldY(wx, wz).y - lift;
+        const by = this.getSurfaceWorldY(wx, wz, false).y + exactCenterDelta - lift;
         this.penguinHuddleBaseY[i] = by;
 
         const pt = t * p.waddleSpeed + p.phase;
@@ -1907,6 +2432,26 @@ export class PolarSceneController {
     this.renderer.render(this.scene, this.camera);
     this.projectLabels();
 
+    if (this.config.baseMode === 'infragreen' && this.callbacks.onInfragreenHud && now - this.lastInfraHudTs > 60) {
+      this.lastInfraHudTs = now;
+      let headingDeg = 0;
+      let refLat = -82;
+      let refLon = 0;
+      if (this.vehicleActive) {
+        headingDeg = ((Math.atan2(Math.sin(this.vehicleYaw), -Math.cos(this.vehicleYaw)) * 180) / Math.PI + 360) % 360;
+        const [vLat, vLon] = xzToLatLon(this.vehicleX, this.vehicleZ);
+        refLat = vLat;
+        refLon = vLon;
+      } else {
+        this.camera.getWorldDirection(_vec3);
+        headingDeg = ((Math.atan2(_vec3.x, -_vec3.z) * 180) / Math.PI + 360) % 360;
+        const [tLat, tLon] = xzToLatLon(this.controls.target.x, this.controls.target.z);
+        refLat = Math.max(-89.9, Math.min(-55, tLat));
+        refLon = tLon;
+      }
+      this.callbacks.onInfragreenHud({ headingDeg, refLat, refLon });
+    }
+
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
     } else {
@@ -1919,12 +2464,15 @@ export class PolarSceneController {
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
 
+    this.clearLongPress();
     window.removeEventListener('resize', this.handleResize);
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointermove', this.handlePointerMove);
     dom.removeEventListener('pointerdown', this.handlePointerDown);
     dom.removeEventListener('pointerup', this.handlePointerUp);
+    dom.removeEventListener('pointercancel', this.handlePointerCancel);
     dom.removeEventListener('pointerleave', this.handlePointerLeave);
+    dom.removeEventListener('contextmenu', this.handleContextMenu);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
 
     this.windSystem.dispose();

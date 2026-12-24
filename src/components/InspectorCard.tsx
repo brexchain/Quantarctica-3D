@@ -23,6 +23,7 @@ import type {
   WalkStationId,
 } from '../types';
 import { LiveCamPreview } from './LiveCamPreview';
+import { CountryFlag } from './CountryFlag';
 import { StationMeteorogram } from './ScientificCharts';
 
 interface InspectorCardProps {
@@ -82,6 +83,14 @@ const SCALE_LEGEND: Record<
     gradient:
       'linear-gradient(90deg, #18308e 0%, #3884cc 28%, #e0e8ee 50%, #f29844 74%, #c42c34 100%)',
   },
+  infragreen: {
+    title: 'InfraGreen phosphor relief',
+    min: '-6,200 m',
+    mid: '0 m',
+    max: '+4,100 m',
+    gradient:
+      'linear-gradient(90deg, #020e09 0%, #08341e 32%, #1a8e4a 52%, #30c662 72%, #7eea80 88%, #dcfce7 100%)',
+  },
 };
 
 export function InspectorCard({
@@ -125,8 +134,9 @@ export function InspectorCard({
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <p className={`text-[10px] font-mono ${kickerColor} whitespace-nowrap truncate`}>
-                  {kindLabel} · {st.country} · Est. {st.established}
+                <p className={`inline-flex items-center gap-1.5 text-[10px] font-mono ${kickerColor} whitespace-nowrap truncate`}>
+                  <CountryFlag country={st.country} size="sm" />
+                  <span>{kindLabel} · {st.country} · Est. {st.established}</span>
                 </p>
                 {hasLiveCam && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[8.5px] font-mono font-semibold text-emerald-300 uppercase tracking-wider shrink-0">
