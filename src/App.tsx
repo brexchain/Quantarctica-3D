@@ -45,7 +45,14 @@ import { SphereCapView } from './components/SphereCapView';
 import { StationWalkView } from './components/StationWalkView';
 import { SteeringCircle } from './components/SteeringCircle';
 import { SunriseSpinView } from './components/SunriseSpinView';
+import { TourOverlay } from './components/TourOverlay';
 import { ALPINE_TRACKS, type AlpineTrackSpec } from './data/alpineTracks';
+import { findAlpineTrackForStation } from './data/nearbyStations';
+import {
+  TOUR_STEPS,
+  type TourQuickAction,
+  type WalkTourCommand,
+} from './data/tourSteps';
 import { PLACE_LABELS, RESEARCH_STATIONS } from './data/antarcticaData';
 import { EARTH_OBLIQUITY_DEG, getTodayDayOfYear } from './data/astronomy';
 import {
@@ -94,7 +101,7 @@ const NOW_UTC_HOUR = new Date().getUTCHours() + new Date().getUTCMinutes() / 60;
 const MONTH_MID_DOY = [15, 46, 74, 105, 135, 166, 196, 227, 258, 288, 319, 349];
 
 const INITIAL_CONFIG: SceneConfig = {
-  baseMode: 'bedrock',
+  baseMode: 'topography',
   lighting: 'polar-day',
   layers: {
     winds: true,
@@ -231,7 +238,7 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<PolarSceneController | null>(null);
   const placeRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const stationRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const stationRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const [viewMode, setViewMode] = useState<AppViewMode>('atlas');
   const [config, setConfig] = useState<SceneConfig>(INITIAL_CONFIG);
@@ -265,7 +272,19 @@ export default function App() {
   const [activeAlpineTrack, setActiveAlpineTrack] = useState<AlpineTrackSpec>(ALPINE_TRACKS[0]);
   const [activeAlpineStartMode, setActiveAlpineStartMode] = useState<AlpineStartMode>('ski');
   const [contextMenu, setContextMenu] = useState<AtlasContextMenuPayload | null>(null);
+  const [tourActive, setTourActive] = useState(false);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
+  const [tourAutoPlaying, setTourAutoPlaying] = useState(false);
+  const [walkTourCommand, setWalkTourCommand] = useState<WalkTourCommand | null>(null);
+  const tourNonceRef = useRef(0);
   const viewModeRef = useRef<AppViewMode>('atlas');
+  const pendingVehicleDeployRef = useRef<{
+    kind: VehicleKind;
+    lat: number;
+    lon: number;
+    camMode?: VehicleCameraMode;
+  } | null>(null);
+  const pendingAtlasCameraRef = useRef<CameraPreset | null>(null);
   useEffect(() => {
     latestConfigRef.current = config;
     if (config.baseMode !== 'infragreen') {
@@ -315,6 +334,21 @@ export default function App() {
   useEffect(() => {
     selectedStationRef.current = selectedFeature?.kind === 'station' ? selectedFeature.id : null;
   }, [selectedFeature]);
+
+  // At load, start in Topography view and after 3 seconds smoothly fade away to Bedrock view
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setConfig((prev) => {
+        if (prev.baseMode !== 'topography') return prev;
+        return {
+          ...prev,
+          baseMode: 'bedrock',
+        };
+      });
+    }, 3000);
+
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Keep fullscreen state synced with native Fullscreen API and auto-enter wide mode on phone rotation
   useEffect(() => {
@@ -426,6 +460,25 @@ export default function App() {
     controllerRef.current = controller;
     if (Object.keys(weatherByStation).length > 0) {
       controller.setLiveWeather(weatherByStation);
+    }
+    if (pendingAtlasCameraRef.current) {
+      const preset = pendingAtlasCameraRef.current;
+      pendingAtlasCameraRef.current = null;
+      controller.setCameraPreset(preset);
+    }
+    if (pendingVehicleDeployRef.current) {
+      const { kind, lat, lon, camMode } = pendingVehicleDeployRef.current;
+      pendingVehicleDeployRef.current = null;
+      controller.setVehicleKind(kind);
+      controller.setVehicleActive(true, lat, lon);
+      if (camMode) {
+        controller.setVehicleCameraMode(camMode);
+      }
+      setConfig((prev) => ({
+        ...prev,
+        liveCamera: camMode === 'orbit' ? 'manual' : 'vehicle-chase',
+        verticalExaggeration: 1.0,
+      }));
     }
 
     return () => {
@@ -803,7 +856,16 @@ export default function App() {
 
   const handleDeployVehicleAt = useCallback((kind: VehicleKind, lat: number, lon: number) => {
     const ctrl = controllerRef.current;
-    if (!ctrl) return;
+    if (!ctrl) {
+      // Called from Station Walk (Atlas unmounted): queue deploy and return to Atlas immediately
+      pendingVehicleDeployRef.current = { kind, lat, lon };
+      userPinnedFullscreenRef.current = true;
+      setIsFullscreen(true);
+      setDockCollapsed(true);
+      setShowNavInGame(false);
+      setViewMode('atlas');
+      return;
+    }
     ctrl.setVehicleKind(kind);
     if (!vehicleActiveRef.current) {
       userPinnedFullscreenRef.current = true;
@@ -864,6 +926,312 @@ export default function App() {
     setViewMode('alpine-run');
   }, []);
 
+  const issueWalkTourCommand = useCallback((cmd: Omit<WalkTourCommand, 'nonce'>) => {
+    tourNonceRef.current += 1;
+    setWalkTourCommand({ ...cmd, nonce: tourNonceRef.current });
+  }, []);
+
+  const applyTourStep = useCallback(
+    (index: number) => {
+      const step = TOUR_STEPS[index];
+      if (!step) return;
+      const unionSt = RESEARCH_STATIONS.find((s) => s.id === 'union-glacier');
+      const uLat = unionSt?.lat ?? -79.768;
+      const uLon = unionSt?.lon ?? -83.262;
+
+      const exitVehicleIfActive = () => {
+        if (vehicleActiveRef.current) {
+          setShowNavInGame(false);
+          controllerRef.current?.setVehicleActive(false);
+        }
+      };
+
+      const ensureAtlasCamera = (preset: CameraPreset) => {
+        if (controllerRef.current) {
+          controllerRef.current.setLiveCameraMode('manual');
+          controllerRef.current.setCameraPreset(preset);
+        } else {
+          pendingAtlasCameraRef.current = preset;
+        }
+      };
+
+      // Reset transient popovers before applying the new stop
+      setLiveCamsOpen(false);
+      setStoryOpen(false);
+      setAlpineHubOpen(false);
+
+      switch (step.id) {
+        case 'atlas-bedrock':
+          exitVehicleIfActive();
+          setViewMode('atlas');
+          setDockCollapsed(true);
+          setConfig((prev) => ({
+            ...prev,
+            baseMode: 'bedrock',
+            explodeAmount: 0,
+            verticalExaggeration: 2.2,
+            liveCamera: 'manual',
+            layers: { ...prev.layers, transect: false, africaContext: true },
+          }));
+          ensureAtlasCamera('oblique');
+          break;
+        case 'atlas-reliefs':
+          exitVehicleIfActive();
+          setViewMode('atlas');
+          setDockCollapsed(false);
+          setActiveTab('layers');
+          setConfig((prev) => ({
+            ...prev,
+            baseMode: 'topography',
+            explodeAmount: 0,
+            liveCamera: 'manual',
+            layers: { ...prev.layers, winds: true, currents: true, aurora: true, transect: false },
+          }));
+          ensureAtlasCamera('oblique');
+          break;
+        case 'atlas-strata':
+          exitVehicleIfActive();
+          setViewMode('atlas');
+          setDockCollapsed(false);
+          setActiveTab('strata');
+          setConfig((prev) => ({
+            ...prev,
+            baseMode: 'topography',
+            explodeAmount: 0.65,
+            liveCamera: 'manual',
+            layers: { ...prev.layers, transect: true },
+          }));
+          ensureAtlasCamera('oblique');
+          break;
+        case 'atlas-infragreen':
+          exitVehicleIfActive();
+          setViewMode('atlas');
+          setDockCollapsed(true);
+          setConfig((prev) => ({
+            ...prev,
+            baseMode: 'infragreen',
+            explodeAmount: 0,
+            liveCamera: 'manual',
+            layers: { ...prev.layers, transect: false, africaContext: true },
+          }));
+          ensureAtlasCamera('africa-link');
+          break;
+        case 'atlas-livecams':
+          exitVehicleIfActive();
+          setViewMode('atlas');
+          setDockCollapsed(true);
+          setConfig((prev) => ({
+            ...prev,
+            baseMode: 'topography',
+            explodeAmount: 0,
+            liveCamera: 'manual',
+          }));
+          setLiveCamsOpen(true);
+          break;
+        case 'atlas-story':
+          exitVehicleIfActive();
+          setViewMode('atlas');
+          setDockCollapsed(true);
+          setConfig((prev) => ({
+            ...prev,
+            baseMode: 'topography',
+            explodeAmount: 0,
+            liveCamera: 'manual',
+            layers: { ...prev.layers, traverses: true, stations: true },
+          }));
+          setStoryOpen(true);
+          ensureAtlasCamera('east-dome');
+          break;
+        case 'game-snowcat':
+          setDockCollapsed(true);
+          setShowNavInGame(false);
+          setConfig((prev) => ({ ...prev, baseMode: 'topography', explodeAmount: 0 }));
+          if (viewModeRef.current !== 'atlas' || !controllerRef.current) {
+            pendingVehicleDeployRef.current = { kind: 'snowcat', lat: uLat, lon: uLon, camMode: 'chase' };
+            setViewMode('atlas');
+          } else {
+            controllerRef.current.setVehicleKind('snowcat');
+            controllerRef.current.setVehicleActive(true, uLat, uLon);
+            controllerRef.current.setVehicleCameraMode('chase');
+            setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase', verticalExaggeration: 1.0 }));
+          }
+          break;
+        case 'game-twin-otter':
+          setDockCollapsed(true);
+          setShowNavInGame(false);
+          if (viewModeRef.current !== 'atlas' || !controllerRef.current) {
+            pendingVehicleDeployRef.current = { kind: 'twin-otter', lat: uLat, lon: uLon, camMode: 'fpv' };
+            setViewMode('atlas');
+          } else {
+            controllerRef.current.setVehicleKind('twin-otter');
+            if (!vehicleActiveRef.current) {
+              controllerRef.current.setVehicleActive(true, uLat, uLon);
+            }
+            controllerRef.current.setVehicleCameraMode('fpv');
+            setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase', verticalExaggeration: 0.85 }));
+          }
+          break;
+        case 'alpine-hub':
+          exitVehicleIfActive();
+          setViewMode('atlas');
+          setDockCollapsed(true);
+          setAlpineHubOpen(true);
+          break;
+        case 'game-ski':
+          exitVehicleIfActive();
+          setActiveAlpineTrack(ALPINE_TRACKS[0]);
+          setActiveAlpineStartMode('ski');
+          setViewMode('alpine-run');
+          break;
+        case 'game-wingsuit':
+          exitVehicleIfActive();
+          setActiveAlpineTrack(ALPINE_TRACKS[1] ?? ALPINE_TRACKS[0]);
+          setActiveAlpineStartMode('wingsuit');
+          setViewMode('alpine-run');
+          break;
+        case 'walk-enter':
+          exitVehicleIfActive();
+          setWalkStationId('marambio');
+          setViewMode('station-walk');
+          issueWalkTourCommand({
+            eyePreset: 'walk-2m',
+            infragreenActive: false,
+            reliefExaggeration: 7.0,
+            triangleMeshActive: true,
+            nearbyBeaconsActive: true,
+            valleyRoutesActive: true,
+            skiFlyPathsActive: true,
+            liveCamOpen: true,
+            dockOpen: true,
+            telemetryOpen: false,
+            stationMenuOpen: false,
+          });
+          break;
+        case 'walk-views':
+          exitVehicleIfActive();
+          setWalkStationId('marambio');
+          setViewMode('station-walk');
+          issueWalkTourCommand({
+            eyePreset: 'catwalk-6m',
+            infragreenActive: false,
+            liveCamOpen: false,
+            dockOpen: true,
+            telemetryOpen: false,
+          });
+          break;
+        case 'walk-infragreen':
+          exitVehicleIfActive();
+          setWalkStationId('marambio');
+          setViewMode('station-walk');
+          issueWalkTourCommand({
+            eyePreset: 'aerial-45m',
+            infragreenActive: true,
+            liveCamOpen: false,
+            dockOpen: true,
+            telemetryOpen: false,
+          });
+          break;
+        case 'walk-zoomout':
+          exitVehicleIfActive();
+          setViewMode('station-walk');
+          issueWalkTourCommand({
+            infragreenActive: false,
+            skiFlyPathsActive: true,
+            liveCamOpen: false,
+            dockOpen: true,
+            telemetryOpen: false,
+            zoomAction: 'antarctica',
+          });
+          break;
+        case 'walk-switch':
+          exitVehicleIfActive();
+          setWalkStationId('syowa');
+          setViewMode('station-walk');
+          issueWalkTourCommand({
+            eyePreset: 'catwalk-6m',
+            infragreenActive: false,
+            reliefExaggeration: 7.0,
+            liveCamOpen: true,
+            dockOpen: true,
+            telemetryOpen: false,
+          });
+          break;
+        case 'labs-finale':
+          exitVehicleIfActive();
+          setViewMode('globe');
+          break;
+      }
+    },
+    [issueWalkTourCommand]
+  );
+
+  const tourStepIndexRef = useRef(tourStepIndex);
+  tourStepIndexRef.current = tourStepIndex;
+
+  const handleStartTour = useCallback(() => {
+    setTourActive(true);
+    setTourStepIndex(0);
+    setTourAutoPlaying(false);
+    applyTourStep(0);
+  }, [applyTourStep]);
+
+  const handleTourJump = useCallback(
+    (index: number) => {
+      const clamped = Math.max(0, Math.min(TOUR_STEPS.length - 1, index));
+      setTourStepIndex(clamped);
+      applyTourStep(clamped);
+    },
+    [applyTourStep]
+  );
+
+  const handleTourNext = useCallback(() => {
+    const next = Math.min(TOUR_STEPS.length - 1, tourStepIndexRef.current + 1);
+    setTourStepIndex(next);
+    applyTourStep(next);
+  }, [applyTourStep]);
+
+  const handleTourPrev = useCallback(() => {
+    const next = Math.max(0, tourStepIndexRef.current - 1);
+    setTourStepIndex(next);
+    applyTourStep(next);
+  }, [applyTourStep]);
+
+  const handleTourClose = useCallback(() => {
+    setTourAutoPlaying(false);
+    setTourActive(false);
+  }, []);
+
+  const handleTourQuickAction = useCallback(
+    (action: TourQuickAction) => {
+      switch (action.kind) {
+        case 'base-mode':
+          setConfig((prev) => ({ ...prev, baseMode: action.mode }));
+          break;
+        case 'walk-preset':
+          issueWalkTourCommand({ eyePreset: action.preset });
+          break;
+        case 'walk-zoom':
+          issueWalkTourCommand({ zoomAction: action.action });
+          break;
+        case 'walk-station':
+          setWalkStationId(action.stationId);
+          setViewMode('station-walk');
+          issueWalkTourCommand({ eyePreset: 'catwalk-6m', liveCamOpen: true, infragreenActive: false });
+          break;
+        case 'walk-livecam':
+          issueWalkTourCommand({ liveCamOpen: action.open });
+          break;
+        case 'walk-infragreen':
+          issueWalkTourCommand({ infragreenActive: action.active });
+          break;
+        case 'lab-view':
+          setViewMode(action.view);
+          break;
+      }
+    },
+    [issueWalkTourCommand]
+  );
+
   const activeStation =
     selectedFeature?.kind === 'station'
       ? RESEARCH_STATIONS.find((s) => s.id === selectedFeature.id)
@@ -883,7 +1251,12 @@ export default function App() {
         <StationWalkView
           stationId={walkStationId}
           onSelectStation={setWalkStationId}
+          onDriveSnowcat={(lat, lon) => handleDeployVehicleAt('snowcat', lat, lon)}
+          onFlyTwinOtter={(lat, lon) => handleDeployVehicleAt('twin-otter', lat, lon)}
+          onLaunchAlpineTrack={handleLaunchAlpineTrack}
           weatherByStation={weatherByStation}
+          tourCommand={walkTourCommand}
+          onStartTour={handleStartTour}
           onContextLost={() => setContextLost(true)}
           onExit={handleOpenAtlas}
         />
@@ -891,6 +1264,7 @@ export default function App() {
         <AlpineRunView
           track={activeAlpineTrack}
           startMode={activeAlpineStartMode}
+          weatherByStation={weatherByStation}
           onSelectTrack={handleLaunchAlpineTrack}
           onEnterStationWalk={(stId) => handleOpenStationWalk(stId)}
           onOpenHub={() => setAlpineHubOpen(true)}
@@ -964,8 +1338,9 @@ export default function App() {
           {RESEARCH_STATIONS.map((st) => {
             const isSel = selectedFeature?.kind === 'station' && selectedFeature.id === st.id;
             const hasLiveCam = LIVE_CAM_STATION_IDS.has(st.id);
+            const alpineTrack = findAlpineTrackForStation(st.id);
             const labelStyle = isSel
-              ? 'bg-amber-400 text-slate-950 shadow-lg ring-1 ring-white/60'
+              ? 'bg-amber-400 text-slate-950 shadow-xl ring-2 ring-white/80 z-20'
               : hasLiveCam
                 ? 'bg-[#07111e]/88 text-slate-50 border border-emerald-400/55 hover:border-amber-300 shadow-md'
                 : st.type === 'Camp'
@@ -974,45 +1349,90 @@ export default function App() {
                     ? 'bg-[#07111d]/72 text-sky-200/90 border border-sky-400/30 hover:border-sky-300'
                     : 'bg-[#070d19]/75 text-slate-200/90 border border-slate-600/45 hover:border-amber-400/70';
             return (
-              <button
+              <div
                 key={st.id}
-                type="button"
                 ref={(el) => {
                   stationRefs.current[st.id] = el;
                 }}
-                onClick={() => handleSelectStation(st.id)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const payload = controllerRef.current?.buildContextMenuForStation(
-                    st.id,
-                    e.clientX,
-                    e.clientY
-                  );
-                  if (payload) setContextMenu(payload);
-                }}
-                title={
-                  hasLiveCam
-                    ? `${st.name} (${st.country}) — Live Cam orientation landmark`
-                    : `${st.name} (${st.country})`
-                }
                 style={{ opacity: 0, pointerEvents: 'none', willChange: 'transform, opacity' }}
-                className={`absolute top-0 left-0 whitespace-nowrap inline-flex items-center gap-1 rounded font-mono font-medium cursor-pointer transition-colors ${
-                  hasLiveCam
-                    ? 'px-1.5 py-[1px] text-[8.5px]'
-                    : 'px-1 py-[1px] text-[7.5px]'
-                } ${labelStyle}`}
+                className="absolute top-0 left-0 flex flex-col items-center whitespace-nowrap"
               >
-                <CountryFlag country={st.country} size={hasLiveCam ? 'sm' : 'xs'} />
-                <span>{st.shortName}</span>
-                {hasLiveCam && (
-                  <Video
-                    className={`w-2.5 h-2.5 shrink-0 ${
-                      isSel ? 'text-slate-950' : 'text-emerald-300'
-                    }`}
-                  />
+                <button
+                  type="button"
+                  onClick={() => handleSelectStation(st.id)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const payload = controllerRef.current?.buildContextMenuForStation(
+                      st.id,
+                      e.clientX,
+                      e.clientY
+                    );
+                    if (payload) setContextMenu(payload);
+                  }}
+                  title={
+                    hasLiveCam
+                      ? `${st.name} (${st.country}) — Live Cam orientation landmark`
+                      : `${st.name} (${st.country})`
+                  }
+                  className={`inline-flex items-center gap-1 rounded font-mono font-medium cursor-pointer transition-colors ${
+                    hasLiveCam
+                      ? 'px-1.5 py-[1px] text-[8.5px]'
+                      : 'px-1 py-[1px] text-[7.5px]'
+                  } ${labelStyle}`}
+                >
+                  <CountryFlag country={st.country} size={hasLiveCam ? 'sm' : 'xs'} />
+                  <span>{st.shortName}</span>
+                  {hasLiveCam && (
+                    <Video
+                      className={`w-2.5 h-2.5 shrink-0 ${
+                        isSel ? 'text-slate-950' : 'text-emerald-300'
+                      }`}
+                    />
+                  )}
+                </button>
+
+                {isSel && (
+                  <div className="pointer-events-auto flex items-center gap-1 mt-1 px-1.5 py-1 rounded-md bg-[#070c15]/95 border border-amber-400/65 shadow-2xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenStationWalk(st.id);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 text-[10px] font-bold shadow cursor-pointer transition-colors"
+                      title={`Enter 1:1 Station Walk at ${st.name}`}
+                    >
+                      <Footprints className="w-3 h-3 shrink-0" />
+                      <span>Walk</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleLaunchAlpineTrack(alpineTrack || ALPINE_TRACKS[0], 'ski');
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-semibold shadow cursor-pointer transition-colors"
+                      title="Launch Alpine Ski Run"
+                    >
+                      <Mountain className="w-3 h-3 shrink-0" />
+                      <span>Ski</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleLaunchAlpineTrack(alpineTrack || ALPINE_TRACKS[0], 'wingsuit');
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10px] font-semibold shadow cursor-pointer transition-colors"
+                      title="Launch Wingsuit Proximity Flight"
+                    >
+                      <Compass className="w-3 h-3 shrink-0" />
+                      <span>Fly</span>
+                    </button>
+                  </div>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>
@@ -1048,6 +1468,19 @@ export default function App() {
                     Hide
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={handleStartTour}
+                  title="Take a guided interactive tour of reliefs, InfraGreen, games, Station Walk & Live Cams"
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded text-[10.5px] font-bold border shadow transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+                    tourActive
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-200'
+                      : 'bg-cyan-500/22 hover:bg-cyan-400 hover:text-slate-950 text-cyan-200 border-cyan-400/65'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5 shrink-0" />
+                  <span>Tour</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleToggleFullscreen}
@@ -1572,6 +2005,11 @@ export default function App() {
             onCloseupCoords={handleCloseupCoords}
             onEnterStationCam={handleEnterStationCam}
             onEnterStationWalk={handleOpenStationWalk}
+            onDeploySnowcat={(lat, lon) => handleDeployVehicleAt('snowcat', lat, lon)}
+            onLaunchStationSki={(stId) => {
+              const direct = ALPINE_TRACKS.find((t) => t.stationId === stId);
+              handleLaunchAlpineTrack(direct ?? ALPINE_TRACKS[0], 'ski');
+            }}
           />
 
           {!(vehicle.active && vehicle.cameraMode === 'fpv') && (
@@ -1621,6 +2059,22 @@ export default function App() {
         open={alpineHubOpen}
         onClose={() => setAlpineHubOpen(false)}
         onLaunchTrack={handleLaunchAlpineTrack}
+      />
+
+      <TourOverlay
+        active={tourActive}
+        stepIndex={tourStepIndex}
+        autoPlaying={tourAutoPlaying}
+        onPrev={handleTourPrev}
+        onNext={handleTourNext}
+        onJump={handleTourJump}
+        onToggleAuto={() => setTourAutoPlaying((v) => !v)}
+        onRestart={() => {
+          setTourAutoPlaying(false);
+          handleTourJump(0);
+        }}
+        onClose={handleTourClose}
+        onQuickAction={handleTourQuickAction}
       />
 
       {contextLost && (

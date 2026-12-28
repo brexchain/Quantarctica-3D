@@ -1,4 +1,5 @@
-import { ExternalLink, Eye, Footprints, Video, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ExternalLink, Eye, Footprints, Mountain, Truck, Video, X } from 'lucide-react';
 import {
   ICEBERGS,
   ICE_CORE_SITES,
@@ -6,6 +7,7 @@ import {
   SUBGLACIAL_LAKES,
   WILDLIFE_SITES,
 } from '../data/antarcticaData';
+import { findAlpineTrackForStation } from '../data/nearbyStations';
 import { formatLatLon } from '../data/polarMath';
 import {
   getExactPlaceSiteUrl,
@@ -25,6 +27,7 @@ import type {
 import { LiveCamPreview } from './LiveCamPreview';
 import { CountryFlag } from './CountryFlag';
 import { StationMeteorogram } from './ScientificCharts';
+import { isCompactViewport } from '../utils/fullscreen';
 
 interface InspectorCardProps {
   baseMode: BaseMapMode;
@@ -37,6 +40,8 @@ interface InspectorCardProps {
   onCloseupCoords?: (lat: number, lon: number) => void;
   onEnterStationCam: (stationId: string) => void;
   onEnterStationWalk?: (stationId: WalkStationId) => void;
+  onDeploySnowcat?: (lat: number, lon: number) => void;
+  onLaunchStationSki?: (stationId: string) => void;
 }
 
 const SCALE_LEGEND: Record<
@@ -104,8 +109,39 @@ export function InspectorCard({
   onCloseupCoords,
   onEnterStationCam,
   onEnterStationWalk,
+  onDeploySnowcat,
+  onLaunchStationSki,
 }: InspectorCardProps) {
   const legend = SCALE_LEGEND[baseMode];
+  const [expandedMobile, setExpandedMobile] = useState(false);
+  const autoCloseRef = useRef<number | null>(null);
+  const isMobile = typeof window !== 'undefined' && isCompactViewport();
+
+  // Reset mobile expand state & auto-dismiss compact toast after 7 seconds unless expanded
+  useEffect(() => {
+    setExpandedMobile(false);
+    if (autoCloseRef.current !== null) {
+      window.clearTimeout(autoCloseRef.current);
+      autoCloseRef.current = null;
+    }
+    if (!selectedFeature || !isMobile) return;
+    autoCloseRef.current = window.setTimeout(() => {
+      onClearSelection();
+    }, 7500);
+    return () => {
+      if (autoCloseRef.current !== null) {
+        window.clearTimeout(autoCloseRef.current);
+        autoCloseRef.current = null;
+      }
+    };
+  }, [selectedFeature, isMobile, onClearSelection]);
+
+  useEffect(() => {
+    if (expandedMobile && autoCloseRef.current !== null) {
+      window.clearTimeout(autoCloseRef.current);
+      autoCloseRef.current = null;
+    }
+  }, [expandedMobile]);
 
   const renderSelected = () => {
     if (!selectedFeature) return null;
@@ -114,6 +150,80 @@ export function InspectorCard({
       const st = RESEARCH_STATIONS.find((s) => s.id === selectedFeature.id);
       if (!st) return null;
       const wx = weatherByStation[st.id];
+      const hasTrack = Boolean(findAlpineTrackForStation(st.id));
+
+      // Compact non-intrusive toast card on mobile so tapping e.g. Union Glacier never covers the whole screen
+      if (isMobile && !expandedMobile) {
+        return (
+          <div className="bg-[#09101e]/95 border border-amber-400/55 rounded-lg p-2.5 w-[min(286px,calc(100vw-16px))] shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <CountryFlag country={st.country} size="sm" />
+                  <h3 className="text-xs font-semibold text-slate-50 truncate">{st.name}</h3>
+                </div>
+                <p className="text-[10px] font-mono tabular-nums text-slate-300 mt-0.5 truncate">
+                  {st.elevationM.toLocaleString()} m ASL
+                  {wx ? ` · ${wx.temperatureC.toFixed(1)}°C` : ''} · {formatLatLon(st.lat, st.lon)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClearSelection}
+                aria-label="Close station card"
+                className="p-1 rounded bg-red-600 hover:bg-red-500 text-white cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+            <div className="grid grid-cols-4 gap-1 mt-2">
+              {isWalkStationId(st.id) && onEnterStationWalk && (
+                <button
+                  type="button"
+                  onClick={() => onEnterStationWalk(st.id as WalkStationId)}
+                  className="flex items-center justify-center gap-0.5 py-1 rounded bg-amber-400 text-slate-950 text-[10px] font-bold cursor-pointer"
+                >
+                  <Footprints className="w-2.5 h-2.5" />
+                  Walk
+                </button>
+              )}
+              {onDeploySnowcat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeploySnowcat(st.lat, st.lon);
+                    onClearSelection();
+                  }}
+                  className="flex items-center justify-center gap-0.5 py-1 rounded bg-red-600/90 text-white text-[10px] font-semibold cursor-pointer"
+                >
+                  <Truck className="w-2.5 h-2.5" />
+                  Cat
+                </button>
+              )}
+              {onLaunchStationSki && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onLaunchStationSki(st.id);
+                    onClearSelection();
+                  }}
+                  className="flex items-center justify-center gap-0.5 py-1 rounded bg-sky-600/90 text-white text-[10px] font-semibold cursor-pointer"
+                >
+                  <Mountain className="w-2.5 h-2.5" />
+                  {hasTrack ? 'Ski' : 'Track'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setExpandedMobile(true)}
+                className="flex items-center justify-center py-1 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[10px] font-medium cursor-pointer"
+              >
+                Info
+              </button>
+            </div>
+          </div>
+        );
+      }
       const solarDeg = getSolarElevationDeg(st.lat, st.lon);
       const kindLabel =
         st.type === 'Camp'

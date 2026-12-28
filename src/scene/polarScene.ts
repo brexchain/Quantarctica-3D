@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { PolarAudioEngine } from '../utils/polarAudio';
 import {
   ICEBERGS,
   ICE_CORE_SITES,
@@ -133,6 +134,8 @@ const _proj = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
 const _tgtGoal = new THREE.Vector3();
 const _vehWorldPos = new THREE.Vector3();
+const _colWhite = new THREE.Color(0xffffff);
+const _colCyanIce = new THREE.Color(0xb2f5ea);
 
 export class PolarSceneController {
   private readonly container: HTMLElement;
@@ -153,6 +156,7 @@ export class PolarSceneController {
   private readonly iceWireMat: THREE.MeshBasicMaterial;
   private readonly seaIceMat: THREE.MeshStandardMaterial;
   private readonly oceanMat: THREE.MeshPhysicalMaterial;
+  private readonly oceanWireMat: THREE.MeshBasicMaterial;
   private readonly cloudMat: THREE.MeshBasicMaterial;
   private readonly auroraMat: THREE.ShaderMaterial;
 
@@ -163,6 +167,7 @@ export class PolarSceneController {
   private readonly iceMesh: THREE.Mesh;
   private readonly iceWireMesh: THREE.Mesh;
   private readonly oceanMesh: THREE.Mesh;
+  private readonly oceanWireMesh: THREE.Mesh;
   private readonly seaIceMesh: THREE.Mesh;
   private readonly graticuleGroup: THREE.Group;
   private readonly traversesGroup: THREE.Group;
@@ -192,6 +197,8 @@ export class PolarSceneController {
   private readonly snowcatRig: SnowcatRig;
   private readonly twinOtterRig: TwinOtterRig;
   private readonly vehicleWake: VehicleWakeSystem;
+  private readonly vehicleAudio = new PolarAudioEngine({ ambientEnabled: false });
+  private lastVehicleAudioTs = 0;
   private vehicleActive = false;
   private vehicleKind: VehicleKind = 'snowcat';
   private vehicleCamMode: VehicleCameraMode = 'chase';
@@ -257,6 +264,10 @@ export class PolarSceneController {
   private activeSeaIceTex: THREE.DataTexture | null = null;
   private readonly _rayOrigin = new THREE.Vector3();
   private readonly _rayDown = new THREE.Vector3(0, -1, 0);
+  private targetIceOpacity = 1.0;
+  private currentIceOpacity = 1.0;
+  private targetWireOpacity = 0.0;
+  private currentWireOpacity = 0.0;
 
   private readonly placeProjCache: Array<{ id: string; tier: string; x: number; z: number; isAfrica?: boolean; elevY?: number }> = [];
   private readonly stationProjCache: Array<{
@@ -275,6 +286,11 @@ export class PolarSceneController {
     this.container = container;
     this.config = { ...initialConfig, layers: { ...initialConfig.layers } };
     this.callbacks = callbacks;
+    const isBedrock = this.config.baseMode === 'bedrock';
+    this.currentIceOpacity = isBedrock ? 0.04 : 1.0;
+    this.targetIceOpacity = this.currentIceOpacity;
+    this.currentWireOpacity = isBedrock ? 0.14 : 0.0;
+    this.targetWireOpacity = this.currentWireOpacity;
 
     this.isSoftwareGl = (() => {
       try {
@@ -441,21 +457,39 @@ export class PolarSceneController {
     this.bedrockGroup.add(this.bedrockWireMesh);
     this.scene.add(this.bedrockGroup);
 
-    // Layer 2: Translucent Ocean surface
+    // Layer 2: Translucent Sea-Level Mesh so bedrock peaks & deep bathymetry stay clearly visible beneath water
+    const oceanGeo = new THREE.RingGeometry(0.001, R_DISC - 0.01, 96, 16);
+    oceanGeo.rotateX(-Math.PI / 2);
     this.oceanMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0a2544,
-      roughness: 0.24,
+      color: 0x0e4f7a,
+      roughness: 0.2,
       metalness: 0.14,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.18,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.15,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
       depthWrite: false,
     });
-    this.oceanMesh = new THREE.Mesh(new THREE.CircleGeometry(R_DISC - 0.01, 128), this.oceanMat);
-    this.oceanMesh.rotation.x = -Math.PI / 2;
+    this.oceanMesh = new THREE.Mesh(oceanGeo, this.oceanMat);
     this.oceanMesh.position.y = 0.035;
+    this.oceanMesh.renderOrder = 3;
     this.scene.add(this.oceanMesh);
+
+    this.oceanWireMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.oceanWireMesh = new THREE.Mesh(oceanGeo, this.oceanWireMat);
+    this.oceanWireMesh.position.y = 0.037;
+    this.oceanWireMesh.renderOrder = 4;
+    this.scene.add(this.oceanWireMesh);
 
     // Layer 3: Grounded Ice Sheet & Topography with sastrugi / alpine normal map
     this.iceGroup = new THREE.Group();
@@ -478,10 +512,10 @@ export class PolarSceneController {
     this.iceGroup.add(iceMesh);
 
     this.iceWireMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
+      color: 0x7dd3fc,
       wireframe: true,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.14,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -724,13 +758,13 @@ export class PolarSceneController {
       const [x, z] = latLonToXZ(st.lat, st.lon);
       const isCam = LIVE_CAM_STATION_IDS.has(st.id);
       let priority = 3;
-      let maxDist = 4.2;
+      let maxDist = 3.2;
       if (isCam) {
         priority = 1;
-        maxDist = 22.0;
+        maxDist = 17.5;
       } else if (st.type === 'Year-round' || st.type === 'Camp') {
         priority = 2;
-        maxDist = 6.4;
+        maxDist = 5.4;
       }
       this.stationProjCache.push({ id: st.id, x, z, priority, maxDist, isCam });
       this.projectedStations.push({ id: st.id, x: 0, y: 0, visible: false });
@@ -841,17 +875,21 @@ export class PolarSceneController {
       this.terminatorRig.update(orb.declinationDeg, orb.subsolarLonDeg, orb.moonPhaseRad, orb.moonSubLatDeg);
     }
 
-    // Clean cutaway in Bedrock mode: hide ice sheet mesh cleanly unless Exploded Strata > 0.08
+    // In Bedrock mode, display the ice sheet as a near-zero opacity volume with subtle thin wireframe lines
     if (bedrockCutaway) {
-      this.iceMesh.visible = false;
-    } else {
+      this.targetIceOpacity = 0.04;
+      this.targetWireOpacity = 0.14;
       this.iceMesh.visible = true;
-      const effectiveOpacity = next.baseMode === 'bedrock' ? Math.min(next.iceOpacity, 0.32) : next.iceOpacity;
-      const isTransparent = effectiveOpacity < 0.98;
-      this.iceMat.transparent = isTransparent;
-      this.iceMat.opacity = effectiveOpacity;
-      this.iceMat.depthWrite = !isTransparent;
-      this.iceMat.needsUpdate = true;
+      this.iceWireMesh.visible = true;
+      this.iceMat.transparent = true;
+      this.iceMat.depthWrite = false;
+    } else {
+      this.targetIceOpacity = Math.max(0.01, next.iceOpacity);
+      this.targetWireOpacity = next.layers.wireframe ? 0.42 : 0.0;
+      this.iceMesh.visible = true;
+      this.iceWireMesh.visible = next.layers.wireframe || this.currentWireOpacity > 0.005;
+      this.iceMat.transparent = this.currentIceOpacity < 0.98;
+      this.iceMat.depthWrite = this.currentIceOpacity >= 0.98;
     }
 
     const exaggChanged = Math.abs(next.verticalExaggeration - this.lastExagg) > 0.001;
@@ -1103,11 +1141,14 @@ export class PolarSceneController {
     const iceMesh = this.iceGroup.getObjectByName('ice-sheet-mesh') as THREE.Mesh | undefined;
     const iceVisible = iceMesh ? iceMesh.visible : true;
 
-    this.iceWireMesh.visible = showWire && iceVisible;
+    this.iceWireMesh.visible = (showWire && iceVisible) || this.currentWireOpacity > 0.005;
     this.bedrockWireMesh.visible = showWire && (!iceVisible || this.config.baseMode === 'bedrock');
+    this.oceanWireMesh.visible = showWire || this.config.baseMode === 'bedrock';
 
     const isInfra = this.config.baseMode === 'infragreen';
-    this.iceWireMat.color.setHex(isInfra ? 0x4ade80 : 0x38bdf8);
+    this.iceWireMat.color.setHex(isInfra ? 0x4ade80 : 0x7dd3fc);
+    this.oceanWireMat.color.setHex(isInfra ? 0x34d399 : 0x38bdf8);
+    this.oceanWireMat.opacity = this.config.baseMode === 'bedrock' ? 0.24 : showWire ? 0.2 : 0.0;
 
     if (isInfra) {
       this.iceMat.color.setHex(showWire ? 0x166534 : 0xdcfce7);
@@ -1172,6 +1213,7 @@ export class PolarSceneController {
       this.config.liveCamera = 'vehicle-chase';
       this.camGoalPos = null;
       this.camGoalTarget = null;
+      this.vehicleAudio.ensureStarted();
       if (this.vehicleKind === 'snowcat') {
         this.spawnPenguinHuddleNearVehicle();
       } else {
@@ -1180,6 +1222,11 @@ export class PolarSceneController {
       this.syncTerrainVisualStyle();
       this.emitVehicleTelemetry(true);
     } else {
+      this.vehicleAudio.updateVehicleAudio({
+        active: false,
+        kind: this.vehicleKind,
+        speedNorm: 0,
+      });
       this.vehicleGroup.visible = false;
       this.vehicleSpeed = 0;
       this.vehicleAnalog.throttle = 0;
@@ -1577,6 +1624,19 @@ export class PolarSceneController {
 
     // Keep vehicle hidden in FPV so camera sits cleanly behind our crisp windshield frame with zero cab clipping
     this.vehicleGroup.visible = this.vehicleActive && this.vehicleCamMode !== 'fpv';
+
+    // Update Snowcat diesel/tread or Twin Otter turboprop audio with muffled FPV cockpit filter
+    if (this.simTime - this.lastVehicleAudioTs > 0.08) {
+      this.lastVehicleAudioTs = this.simTime;
+      const maxRef = isAir ? 0.68 : 0.36;
+      this.vehicleAudio.updateVehicleAudio({
+        active: this.vehicleActive,
+        kind: this.vehicleKind,
+        speedNorm: Math.min(1.4, Math.abs(this.vehicleSpeed) / maxRef),
+        boost: k.boost,
+        inCockpit: this.vehicleCamMode === 'fpv',
+      });
+    }
 
     // Check penguin proximity & collisions (dancing huddle + mapped penguin colonies!)
     let minPengWorldDist = Infinity;
@@ -2247,6 +2307,7 @@ export class PolarSceneController {
     const bedrockCutaway = this.isBedrockCutaway();
     this.bedrockGroup.position.y = -0.35 * ex;
     this.oceanMesh.position.y = 0.035 + 0.42 * ex;
+    this.oceanWireMesh.position.y = this.oceanMesh.position.y + 0.002;
     this.currentSystem.group.position.y = 0.05 + 0.65 * ex;
     this.iceGroup.position.y = 2.15 * ex;
     const markerGroupY = bedrockCutaway ? this.bedrockGroup.position.y : this.iceGroup.position.y;
@@ -2259,7 +2320,7 @@ export class PolarSceneController {
     this.auroraMesh.position.y = 3.95 * ex;
 
     this.oceanMat.opacity =
-      this.config.baseMode === 'bedrock' ? lerp(0.14, 0.24, ex) : lerp(0.32, 0.22, ex);
+      this.config.baseMode === 'bedrock' ? lerp(0.24, 0.2, ex) : lerp(0.32, 0.22, ex);
 
     if (this.config.layers.winds) {
       this.windSystem.update(
@@ -2428,6 +2489,26 @@ export class PolarSceneController {
       }
     }
 
+    // Smoothly fade ice sheet & wireframe between topography and bedrock views
+    if (Math.abs(this.currentIceOpacity - this.targetIceOpacity) > 0.002) {
+      this.currentIceOpacity = THREE.MathUtils.damp(this.currentIceOpacity, this.targetIceOpacity, 2.2, dt);
+      this.iceMat.opacity = this.currentIceOpacity;
+      this.iceMat.transparent = this.currentIceOpacity < 0.98;
+      this.iceMat.depthWrite = this.currentIceOpacity >= 0.98;
+      if (this.isBedrockCutaway()) {
+        const t = Math.max(0, Math.min(1, (1.0 - this.currentIceOpacity) / 0.96));
+        this.iceMat.color.lerpColors(_colWhite, _colCyanIce, t);
+      } else {
+        const t = Math.max(0, Math.min(1, (1.0 - this.currentIceOpacity) / 0.96));
+        this.iceMat.color.lerpColors(_colCyanIce, _colWhite, 1 - t);
+      }
+    }
+    if (Math.abs(this.currentWireOpacity - this.targetWireOpacity) > 0.002) {
+      this.currentWireOpacity = THREE.MathUtils.damp(this.currentWireOpacity, this.targetWireOpacity, 2.6, dt);
+      this.iceWireMat.opacity = this.currentWireOpacity;
+      this.iceWireMesh.visible = this.currentWireOpacity > 0.005;
+    }
+
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
     this.projectLabels();
@@ -2478,6 +2559,7 @@ export class PolarSceneController {
     this.windSystem.dispose();
     this.snowSystem.dispose();
     this.vehicleWake.dispose();
+    this.vehicleAudio.dispose();
     this.terminatorRig.dispose();
     this.currentSystem.dispose();
     this.activeIceTex?.dispose();
@@ -2485,6 +2567,9 @@ export class PolarSceneController {
     this.activeSeaIceTex?.dispose();
     this.iceWireMat.dispose();
     this.bedrockWireMat.dispose();
+    this.oceanWireMat.dispose();
+    this.oceanMesh.geometry.dispose();
+    this.oceanMat.dispose();
     this.controls.dispose();
     this.renderer.dispose();
 

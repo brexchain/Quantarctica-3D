@@ -53,7 +53,22 @@ export interface AlpineTelemetry {
 
 export type WalkStationId = string;
 
-export type WalkEyePreset = 'walk-2m' | 'catwalk-6m' | 'aerial-45m';
+export type WalkEyePreset = 'walk-2m' | 'chase-behind' | 'catwalk-6m' | 'aerial-45m' | 'overhead';
+
+export interface WalkNearbyStation {
+  id: string;
+  name: string;
+  shortName: string;
+  country: string;
+  lat: number;
+  lon: number;
+  elevationM: number;
+  elevDiffM: number;
+  type: 'Year-round' | 'Seasonal' | 'Camp';
+  distanceKm: number;
+  bearingDeg: number;
+  alpineTrackId: string | null;
+}
 
 export interface WalkStructureSpec {
   id: string;
@@ -141,18 +156,50 @@ export interface ProjectedContinentHud {
   visible: boolean;
 }
 
+export interface ProjectedNearbyStationHud {
+  id: string;
+  shortName: string;
+  distanceKm: number;
+  bearingDeg: number;
+  elevDiffM: number;
+  hasTrack: boolean;
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
+export interface ProjectedAtlasStationHud {
+  id: string;
+  shortName: string;
+  name: string;
+  country: string;
+  elevationM: number;
+  hasTrack: boolean;
+  trackChapter: number | null;
+  isCurrent: boolean;
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
 export interface WalkFrameHudSnapshot {
   compassDeg: number;
   pitchDeg: number;
   fovDeg: number;
   eyeHeightM: number;
   groundElevM: number;
+  zoomPullbackM: number;
   infragreenActive: boolean;
+  nearbyBeaconsActive: boolean;
+  continentViewActive: boolean;
   continents: ProjectedContinentHud[];
+  nearbyStations: ProjectedNearbyStationHud[];
+  atlasStations: ProjectedAtlasStationHud[];
 }
 
 export interface WalkTelemetry {
   stationId: WalkStationId;
+  eyePreset: WalkEyePreset;
   xM: number;
   zM: number;
   groundElevM: number;
@@ -163,6 +210,11 @@ export interface WalkTelemetry {
   underDeck: boolean;
   infragreenActive: boolean;
   triangleMeshActive: boolean;
+  nearbyBeaconsActive: boolean;
+  valleyRoutesActive: boolean;
+  skiFlyPathsActive: boolean;
+  continentViewActive: boolean;
+  reliefExaggeration: number;
   zoomPullbackM: number;
   selectedLandmark: {
     id: string;
@@ -172,6 +224,8 @@ export interface WalkTelemetry {
     distanceM: number;
     bearingDeg: number;
     summary: string;
+    nearbyStationId?: string;
+    alpineTrackId?: string;
   } | null;
 }
 

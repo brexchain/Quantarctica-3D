@@ -6,6 +6,7 @@ import type {
   AlpineMotionState,
   AlpineStartMode,
   AlpineTelemetry,
+  StationWeather,
 } from '../types';
 import { AlpineAudioEngine } from '../utils/alpineAudio';
 import {
@@ -304,6 +305,20 @@ export class AlpineRunSceneController {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly pmremTarget: THREE.WebGLRenderTarget;
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly basePalette: BiomePalette;
+  private readonly baseFogDensity: number;
+  private skyMat!: THREE.ShaderMaterial;
+  private readonly spindriftPoints: THREE.Points;
+  private readonly spindriftGeo: THREE.BufferGeometry;
+  private readonly spindriftMat: THREE.PointsMaterial;
+  private readonly spindriftBaseOffsets: Float32Array;
+  private readonly spindriftSpeeds: Float32Array;
+  private readonly spindriftCount: number;
+  private currentWindMs = 7.5;
+  private currentWindDirRad = 2.1;
+  private currentOvercast = 0.2;
+  private stormIntensity = 0;
   private readonly auroraUniforms = { uTime: { value: 0 } };
   private readonly isSoftwareGl: boolean;
   private gl2: WebGL2RenderingContext | null = null;
@@ -467,10 +482,9 @@ export class AlpineRunSceneController {
 
     this.scene = new THREE.Scene();
     const pal = BIOME_PALETTES[track.biome];
-    this.scene.fog = new THREE.FogExp2(
-      pal.fogColor.getHex(),
-      track.biome === 'polar-aurora' ? 0.00145 : 0.00095
-    );
+    this.basePalette = pal;
+    this.baseFogDensity = track.biome === 'polar-aurora' ? 0.00145 : 0.00095;
+    this.scene.fog = new THREE.FogExp2(pal.fogColor.getHex(), this.baseFogDensity);
 
     this.camera = new THREE.PerspectiveCamera(58, w / h, 0.25, 3200);
 
@@ -483,8 +497,8 @@ export class AlpineRunSceneController {
     pmrem.dispose();
 
     // Lighting
-    const hemi = new THREE.HemisphereLight(pal.hemiSky, pal.hemiGround, 1.05);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(pal.hemiSky, pal.hemiGround, 1.05);
+    this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(pal.sunColor, pal.sunIntensity);
     if (!isSoft) {
@@ -559,6 +573,57 @@ export class AlpineRunSceneController {
     particlePts.frustumCulled = false;
     this.scene.add(particlePts);
     this.disposables.push(this.particleGeo, particleMat);
+
+    // Live weather-driven katabatic spindrift & blowing snow around camera (zero per-frame allocs)
+    this.spindriftCount = isSoft ? 260 : 880;
+    const sdPositions = new Float32Array(this.spindriftCount * 3);
+    this.spindriftBaseOffsets = new Float32Array(this.spindriftCount * 3);
+    this.spindriftSpeeds = new Float32Array(this.spindriftCount);
+    for (let i = 0; i < this.spindriftCount; i++) {
+      const h1 = Math.sin(i * 12.9898 + 1.2) * 43758.5453;
+      const h2 = Math.sin(i * 78.233 + 3.4) * 43758.5453;
+      const h3 = Math.sin(i * 39.425 + 5.6) * 43758.5453;
+      const h4 = Math.sin(i * 93.112 + 7.8) * 43758.5453;
+      const rx = ((h1 - Math.floor(h1)) - 0.5) * 96;
+      const ry = (h2 - Math.floor(h2)) * 34;
+      const rz = ((h3 - Math.floor(h3)) - 0.5) * 96;
+      this.spindriftBaseOffsets[i * 3] = rx;
+      this.spindriftBaseOffsets[i * 3 + 1] = ry;
+      this.spindriftBaseOffsets[i * 3 + 2] = rz;
+      sdPositions[i * 3] = rx;
+      sdPositions[i * 3 + 1] = ry;
+      sdPositions[i * 3 + 2] = rz;
+      this.spindriftSpeeds[i] = 0.65 + (h4 - Math.floor(h4)) * 0.9;
+    }
+    this.spindriftGeo = new THREE.BufferGeometry();
+    this.spindriftGeo.setAttribute('position', new THREE.BufferAttribute(sdPositions, 3));
+
+    const sdCanvas = document.createElement('canvas');
+    sdCanvas.width = 32;
+    sdCanvas.height = 32;
+    const sdCtx = sdCanvas.getContext('2d')!;
+    const sdGrad = sdCtx.createRadialGradient(16, 16, 1, 16, 16, 15);
+    sdGrad.addColorStop(0, 'rgba(255,255,255,1)');
+    sdGrad.addColorStop(0.45, 'rgba(225,242,255,0.75)');
+    sdGrad.addColorStop(1, 'rgba(225,242,255,0)');
+    sdCtx.fillStyle = sdGrad;
+    sdCtx.fillRect(0, 0, 32, 32);
+    const sdTex = new THREE.CanvasTexture(sdCanvas);
+
+    this.spindriftMat = new THREE.PointsMaterial({
+      map: sdTex,
+      color: 0xeef6ff,
+      size: 0.44,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      sizeAttenuation: true,
+    });
+    this.spindriftPoints = new THREE.Points(this.spindriftGeo, this.spindriftMat);
+    this.spindriftPoints.frustumCulled = false;
+    this.scene.add(this.spindriftPoints);
+    this.disposables.push(this.spindriftGeo, this.spindriftMat, sdTex);
 
     // High-speed Air Streaks around player
     this.streakPositions = new Float32Array(this.streakCount * 6);
@@ -900,15 +965,55 @@ export class AlpineRunSceneController {
 
   // ==================== 3D WORLD CONSTRUCTION ====================
 
+  public setLiveWeather(weather?: StationWeather | null): void {
+    const pal = this.basePalette;
+    const isNight = this.track.biome === 'polar-aurora';
+
+    if (!weather) {
+      this.currentWindMs = 7.5;
+      this.currentWindDirRad = 2.1;
+      this.currentOvercast = 0.2;
+      this.stormIntensity = 0;
+    } else {
+      this.currentWindMs = Math.max(0.5, Math.min(35, weather.windSpeedMs));
+      this.currentWindDirRad = (weather.windDirectionDeg * Math.PI) / 180;
+      this.currentOvercast = Math.max(0, Math.min(1, weather.cloudCoverPct / 100));
+      this.stormIntensity = Math.max(
+        0,
+        Math.min(1, (this.currentWindMs - 9) / 17)
+      );
+    }
+
+    const hazeBlend = Math.min(0.75, this.stormIntensity * 0.55 + this.currentOvercast * 0.28);
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.density = this.baseFogDensity * (1 + hazeBlend * 1.45);
+      const stormFog = new THREE.Color(isNight ? '#1b2b3d' : '#c7d5e4');
+      this.scene.fog.color.copy(pal.fogColor).lerp(stormFog, hazeBlend * 0.65);
+    }
+
+    this.sunLight.intensity = pal.sunIntensity * (1 - this.currentOvercast * 0.34 - this.stormIntensity * 0.14);
+    this.hemiLight.intensity = 1.05 + this.currentOvercast * 0.12 - this.stormIntensity * 0.08;
+
+    if (this.skyMat.uniforms.uOvercast) {
+      this.skyMat.uniforms.uOvercast.value = isNight ? this.currentOvercast * 0.35 : hazeBlend;
+    }
+    this.spindriftMat.opacity = Math.max(
+      0.16,
+      Math.min(0.84, 0.16 + (this.currentWindMs / 24) * 0.5 + this.currentOvercast * 0.16)
+    );
+    this.spindriftMat.size = 0.34 + Math.min(0.38, this.currentWindMs * 0.015);
+  }
+
   private buildSkyDome(pal: BiomePalette): void {
     const skyGeo = new THREE.SphereGeometry(2600, 32, 20);
-    const skyMat = new THREE.ShaderMaterial({
+    this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        uTop: { value: pal.skyTop },
-        uHorizon: { value: pal.skyHorizon },
+        uTop: { value: pal.skyTop.clone() },
+        uHorizon: { value: pal.skyHorizon.clone() },
         uAurora: { value: pal.auroraIntensity },
+        uOvercast: { value: 0.18 },
         uTime: this.auroraUniforms.uTime,
       },
       vertexShader: `
@@ -922,25 +1027,28 @@ export class AlpineRunSceneController {
         uniform vec3 uTop;
         uniform vec3 uHorizon;
         uniform float uAurora;
+        uniform float uOvercast;
         uniform float uTime;
         varying vec3 vDir;
         void main() {
           float h = clamp(vDir.y * 0.95 + 0.1, 0.0, 1.0);
           vec3 col = mix(uHorizon, uTop, pow(h, 0.65));
+          vec3 stormTint = mix(vec3(0.68, 0.75, 0.84), vec3(0.14, 0.21, 0.29), clamp(uAurora, 0.0, 1.0));
+          col = mix(col, stormTint, clamp(uOvercast * 0.68, 0.0, 0.72));
           if (uAurora > 0.01) {
             float wave = sin(vDir.x * 9.0 + uTime * 0.45 + sin(vDir.z * 6.0) * 1.4);
             float curtain = smoothstep(0.12, 0.55, vDir.y) * (1.0 - smoothstep(0.55, 0.88, vDir.y));
             float ribbon = smoothstep(0.25, 0.95, wave * 0.5 + 0.5);
             vec3 aurCol = mix(vec3(0.08, 0.92, 0.55), vec3(0.35, 0.45, 0.98), smoothstep(0.3, 0.65, vDir.y));
-            col += aurCol * curtain * ribbon * 0.62 * uAurora;
+            col += aurCol * curtain * ribbon * 0.62 * uAurora * (1.0 - uOvercast * 0.55);
           }
           gl_FragColor = vec4(col, 1.0);
         }
       `,
     });
-    const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+    const skyMesh = new THREE.Mesh(skyGeo, this.skyMat);
     this.scene.add(skyMesh);
-    this.disposables.push(skyGeo, skyMat);
+    this.disposables.push(skyGeo, this.skyMat);
   }
 
   private buildMountainCanyonTerrain(pal: BiomePalette): void {
@@ -1092,6 +1200,16 @@ export class AlpineRunSceneController {
            // Crisp frost glint speckles
            float glint = smoothstep(0.92, 0.995, alpineHash(floor(vWorldPos.xz * 2.5))) * (1.0 - rockMask) * (1.0 - crevRim) * 0.22;
            diffuseColor.rgb = mix(snowCol, rockCol, rockMask) + vec3(glint);`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+           vec3 iceV = normalize(cameraPosition - vWorldPos);
+           vec3 iceN = normalize(vWorldNorm);
+           float fresnelIce = pow(1.0 - clamp(dot(iceN, iceV), 0.0, 1.0), 2.8);
+           float crevRimGlow = smoothstep(0.05, 0.34, vCrevasse) * (1.0 - smoothstep(0.38, 0.78, vCrevasse));
+           float chuteEdge = smoothstep(0.50, 0.85, alpineNoise(vWorldPos.xz * 0.08 + vec2(12.4, 3.1))) * smoothstep(0.15, 0.55, 1.0 - clamp(iceN.y, 0.0, 1.0));
+           totalEmissiveRadiance += vec3(0.09, 0.62, 0.94) * (crevRimGlow * 0.42 + chuteEdge * fresnelIce * 0.26);`
         );
     };
 
@@ -2227,6 +2345,7 @@ export class AlpineRunSceneController {
               kind: 'easter-egg',
             };
             this.factTimer = 8.5;
+            this.audio.playRadioCrackle();
           }
         }
       }
@@ -2236,6 +2355,7 @@ export class AlpineRunSceneController {
         this.midpointTriggered = true;
         this.storyDispatch = this.track.storyMidpoint;
         this.storyTimer = 7.5;
+        this.audio.playRadioCrackle();
       }
 
       // Finish line check
@@ -2247,6 +2367,7 @@ export class AlpineRunSceneController {
         this.score += 1000 + speedBonus + timeBonus;
         this.storyDispatch = this.track.storyFinish;
         this.storyTimer = 12;
+        this.audio.playRadioCrackle();
         this.audio.playFinishChime();
       }
     } else {
@@ -2265,7 +2386,8 @@ export class AlpineRunSceneController {
       steerInput,
       this.motionState === 'skiing' && this.speedMs > 2 && this.crevasseRescueTimer <= 0,
       this.motionState === 'wingsuit',
-      this.proximityActive
+      this.proximityActive,
+      this.aglM
     );
 
     // Pose Sculpted Explorer Rig
@@ -2339,11 +2461,36 @@ export class AlpineRunSceneController {
       this.snowcat.beaconMat.emissiveIntensity = 1.1 + Math.sin(elapsedTime * 7) * 0.8;
     }
 
+    const windFactor = 0.65 + Math.min(2.6, this.currentWindMs * 0.12);
     if (this.stationRadome) this.stationRadome.rotation.y += dt * 0.35;
-    if (this.stationTurbine) this.stationTurbine.rotation.z += dt * 3.8;
+    if (this.stationTurbine) this.stationTurbine.rotation.z += dt * 2.8 * windFactor;
     if (this.stationFlag) {
-      this.stationFlag.rotation.y = Math.sin(elapsedTime * 5.2) * 0.24;
+      this.stationFlag.rotation.y =
+        Math.sin(elapsedTime * (4.6 + windFactor * 2.1)) * (0.18 + Math.min(0.26, windFactor * 0.08));
     }
+
+    // Wrap katabatic spindrift & snowfall smoothly around active camera
+    const sAttr = this.spindriftGeo.attributes.position as THREE.BufferAttribute;
+    const sArr = sAttr.array as Float32Array;
+    const windX = Math.sin(this.currentWindDirRad) * this.currentWindMs * 0.95;
+    const windZ = -Math.cos(this.currentWindDirRad) * this.currentWindMs * 0.95;
+    const fallSpd = 1.6 + this.currentWindMs * 0.12;
+    const span = 96;
+    const half = span * 0.5;
+    const bx = this.camera.position.x;
+    const by = this.camera.position.y - 10;
+    const bz = this.camera.position.z;
+    for (let i = 0; i < this.spindriftCount; i++) {
+      const sp = this.spindriftSpeeds[i];
+      const i3 = i * 3;
+      const ox = this.spindriftBaseOffsets[i3] + windX * elapsedTime * sp;
+      const oy = this.spindriftBaseOffsets[i3 + 1] - fallSpd * elapsedTime * sp;
+      const oz = this.spindriftBaseOffsets[i3 + 2] + windZ * elapsedTime * sp;
+      sArr[i3] = bx + ((((ox % span) + span) % span) - half);
+      sArr[i3 + 1] = by + ((((oy % 34) + 34) % 34));
+      sArr[i3 + 2] = bz + ((((oz % span) + span) % span) - half);
+    }
+    sAttr.needsUpdate = true;
     if (this.twinOtter) {
       this.twinOtter.leftProp.rotation.z += dt * 16;
       this.twinOtter.rightProp.rotation.z -= dt * 16;

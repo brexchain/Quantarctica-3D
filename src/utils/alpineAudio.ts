@@ -7,8 +7,13 @@ export class AlpineAudioEngine {
   private masterGain: GainNode | null = null;
   private skiGain: GainNode | null = null;
   private skiFilter: BiquadFilterNode | null = null;
+  private scrapeGain: GainNode | null = null;
+  private scrapeFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private roarGain: GainNode | null = null;
+  private roarFilter: BiquadFilterNode | null = null;
+  private noiseBuf: AudioBuffer | null = null;
   private muted = false;
   private started = false;
 
@@ -57,6 +62,8 @@ export class AlpineAudioEngine {
         data[i] = (b0 + b1 + b2 + white * 0.1848) * 0.16;
       }
 
+      this.noiseBuf = noiseBuf;
+
       // Layer 1: Crisp Ski Edge Carve hiss
       const skiSrc = ctx.createBufferSource();
       skiSrc.buffer = noiseBuf;
@@ -73,6 +80,22 @@ export class AlpineAudioEngine {
       skiSrc.start();
       this.skiFilter = skiFilter;
       this.skiGain = skiGain;
+
+      // Layer 1b: High-frequency granular ice-scrape edge shimmer
+      const scrapeSrc = ctx.createBufferSource();
+      scrapeSrc.buffer = noiseBuf;
+      scrapeSrc.loop = true;
+      const scrapeFilter = ctx.createBiquadFilter();
+      scrapeFilter.type = 'highpass';
+      scrapeFilter.frequency.value = 3400;
+      const scrapeGain = ctx.createGain();
+      scrapeGain.gain.value = 0;
+      scrapeSrc.connect(scrapeFilter);
+      scrapeFilter.connect(scrapeGain);
+      scrapeGain.connect(master);
+      scrapeSrc.start();
+      this.scrapeFilter = scrapeFilter;
+      this.scrapeGain = scrapeGain;
 
       // Layer 2: Aerodynamic Wingsuit / High-Speed Wind rush
       const windSrc = ctx.createBufferSource();
@@ -91,6 +114,23 @@ export class AlpineAudioEngine {
       this.windFilter = windFilter;
       this.windGain = windGain;
 
+      // Layer 2b: Altitude-reactive sub-bass aerodynamic roar (stronger when diving low near snow & ridges)
+      const roarSrc = ctx.createBufferSource();
+      roarSrc.buffer = noiseBuf;
+      roarSrc.loop = true;
+      const roarFilter = ctx.createBiquadFilter();
+      roarFilter.type = 'bandpass';
+      roarFilter.frequency.value = 145;
+      roarFilter.Q.value = 0.9;
+      const roarGain = ctx.createGain();
+      roarGain.gain.value = 0;
+      roarSrc.connect(roarFilter);
+      roarFilter.connect(roarGain);
+      roarGain.connect(master);
+      roarSrc.start();
+      this.roarFilter = roarFilter;
+      this.roarGain = roarGain;
+
       this.started = true;
     } catch {
       // Ignore WebAudio restriction errors until next user gesture
@@ -102,27 +142,91 @@ export class AlpineAudioEngine {
     carveAmount: number,
     grounded: boolean,
     wingsuit: boolean,
-    proximity: boolean
+    proximity: boolean,
+    aglM = 0
   ): void {
     if (!this.ctx || !this.skiGain || !this.skiFilter || !this.windGain || !this.windFilter) return;
     const now = this.ctx.currentTime;
     const normSpd = Math.min(1.5, speedKmh / 140);
+    const carveAbs = Math.min(1, Math.abs(carveAmount));
 
     if (grounded) {
-      const carveBoost = 0.28 + Math.min(1, Math.abs(carveAmount)) * 0.95;
-      this.skiGain.gain.setTargetAtTime(normSpd * carveBoost * 0.34, now, 0.06);
-      this.skiFilter.frequency.setTargetAtTime(1100 + Math.abs(carveAmount) * 1900 + speedKmh * 6, now, 0.06);
+      const carveBoost = 0.26 + carveAbs * 1.05;
+      this.skiGain.gain.setTargetAtTime(normSpd * carveBoost * 0.34, now, 0.055);
+      this.skiFilter.frequency.setTargetAtTime(1050 + carveAbs * 2050 + speedKmh * 6.5, now, 0.055);
+      if (this.scrapeGain && this.scrapeFilter) {
+        this.scrapeGain.gain.setTargetAtTime(normSpd * Math.pow(carveAbs, 1.2) * 0.22, now, 0.05);
+        this.scrapeFilter.frequency.setTargetAtTime(2900 + carveAbs * 1900, now, 0.05);
+      }
     } else {
       this.skiGain.gain.setTargetAtTime(0, now, 0.05);
+      this.scrapeGain?.gain.setTargetAtTime(0, now, 0.05);
     }
 
-    const wingBoost = wingsuit ? (proximity ? 1.35 : 0.95) : 0.48;
+    // Altitude-reactive wingsuit wind: dense low roar near ground, thinner crystalline rush higher up
+    const lowAltFactor = wingsuit ? Math.max(0, Math.min(1, 1 - aglM / 85)) : 0;
+    const highAltFactor = wingsuit ? Math.max(0, Math.min(1, aglM / 110)) : 0;
+    const wingBoost = wingsuit ? (proximity ? 1.4 : 0.96 + lowAltFactor * 0.24) : 0.46;
     this.windGain.gain.setTargetAtTime(Math.max(0.02, normSpd * wingBoost * 0.42), now, 0.08);
     this.windFilter.frequency.setTargetAtTime(
-      240 + speedKmh * (wingsuit ? 7.5 : 3.2) + (proximity ? 480 : 0),
+      240 + speedKmh * (wingsuit ? 7.8 : 3.1) + (proximity ? 520 : 0) + highAltFactor * 360,
       now,
       0.08
     );
+
+    if (this.roarGain && this.roarFilter) {
+      const roarLevel = wingsuit
+        ? normSpd * (0.22 + lowAltFactor * 0.34 + (proximity ? 0.26 : 0))
+        : normSpd * 0.08;
+      this.roarGain.gain.setTargetAtTime(Math.max(0, roarLevel), now, 0.09);
+      this.roarFilter.frequency.setTargetAtTime(
+        115 + speedKmh * (wingsuit ? 1.15 : 0.55) + lowAltFactor * 85 + (proximity ? 95 : 0),
+        now,
+        0.09
+      );
+    }
+  }
+
+  /** Authentic VHF expedition radio squelch burst + dispatch chirp for story updates. */
+  public playRadioCrackle(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuf || this.muted || this.ctx.state !== 'running') {
+      return;
+    }
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Bandpass-filtered VHF static burst
+    const staticSrc = ctx.createBufferSource();
+    staticSrc.buffer = this.noiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1650, now);
+    bp.frequency.exponentialRampToValueAtTime(2200, now + 0.14);
+    bp.Q.value = 3.2;
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.001, now);
+    sg.gain.linearRampToValueAtTime(0.18, now + 0.015);
+    sg.gain.exponentialRampToValueAtTime(0.02, now + 0.09);
+    sg.gain.linearRampToValueAtTime(0.11, now + 0.13);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    staticSrc.connect(bp);
+    bp.connect(sg);
+    sg.connect(this.masterGain);
+    staticSrc.start(now, Math.random() * 1.4, 0.24);
+
+    // Subtle polar VHF roger/alert beep
+    const osc = ctx.createOscillator();
+    const og = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1180, now + 0.03);
+    osc.frequency.setValueAtTime(1480, now + 0.085);
+    og.gain.setValueAtTime(0.0001, now + 0.03);
+    og.gain.linearRampToValueAtTime(0.06, now + 0.04);
+    og.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    osc.connect(og);
+    og.connect(this.masterGain);
+    osc.start(now + 0.03);
+    osc.stop(now + 0.17);
   }
 
   public playWingsuitOpen(): void {
