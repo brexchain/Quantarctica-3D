@@ -14,7 +14,42 @@ export type AppViewMode =
   | 'orbital'
   | 'sunrise'
   | 'glass-globe'
-  | 'station-walk';
+  | 'station-walk'
+  | 'alpine-run';
+
+export type AlpineStartMode = 'ski' | 'wingsuit';
+export type AlpineMotionState = 'skiing' | 'airborne' | 'wingsuit' | 'finished';
+export type AlpineCamMode = 'chase' | 'visor' | 'cinematic';
+
+export interface AlpineTelemetry {
+  trackId: string;
+  motionState: AlpineMotionState;
+  camMode: AlpineCamMode;
+  speedKmh: number;
+  verticalSpeedMs: number;
+  aglM: number;
+  cliffProximityM: number;
+  proximityActive: boolean;
+  progressPct: number;
+  elapsedSec: number;
+  gatesHit: number;
+  gatesTotal: number;
+  ringsHit: number;
+  ringsTotal: number;
+  wingsuitSec: number;
+  score: number;
+  proximityScore: number;
+  comboMult: number;
+  calloutText: string | null;
+  storyDispatch: string | null;
+  wildlifeNearby: string | null;
+  factCard: { title: string; detail: string; kind: 'crevasse' | 'penguin' | 'easter-egg' } | null;
+  crevasseHits: number;
+  penguinHits: number;
+  eggsFound: number;
+  eggsTotal: number;
+  finished: boolean;
+}
 
 export type WalkStationId = string;
 

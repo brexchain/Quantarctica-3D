@@ -22,6 +22,7 @@ import {
   Wind,
   X,
 } from 'lucide-react';
+import { ALPINE_TRACKS, type AlpineTrackSpec } from '../data/alpineTracks';
 import {
   ICEBERGS,
   ICE_CORE_SITES,
@@ -33,6 +34,7 @@ import { formatLatLon } from '../data/polarMath';
 import { LIVE_CAM_STATION_IDS } from '../data/polarStories';
 import type { AtlasContextMenuPayload } from '../scene/polarScene';
 import type {
+  AlpineStartMode,
   BaseMapMode,
   CameraPreset,
   LayerVisibility,
@@ -56,6 +58,7 @@ export interface PolarContextMenuProps {
   onSelectFeature: (feat: SelectedFeature) => void;
   onEnterStationCam: (stationId: string) => void;
   onEnterStationWalk: (stationId: string) => void;
+  onLaunchAlpineTrack?: (track: AlpineTrackSpec, mode: AlpineStartMode) => void;
   onUpdateConfig: (patch: Partial<SceneConfig>) => void;
   onToggleLayer: (key: keyof LayerVisibility) => void;
   onCameraPreset: (preset: CameraPreset) => void;
@@ -232,6 +235,7 @@ export function PolarContextMenu({
   onSelectFeature,
   onEnterStationCam,
   onEnterStationWalk,
+  onLaunchAlpineTrack,
   onUpdateConfig,
   onToggleLayer,
   onCameraPreset,
@@ -356,12 +360,10 @@ export function PolarContextMenu({
   const openDrawerLeft = !isNarrow && left + primaryW + drawerW + 14 > vw;
 
   const hitInfo = describeHitFeature(payload.hitFeature);
-  const targetStation =
-    payload.hitFeature?.kind === 'station'
-      ? payload.nearestStation
-      : payload.nearestStation;
+  const targetStation = payload.nearestStation;
   const showNearWalk =
     payload.hitFeature?.kind === 'station' || payload.nearestStation.distKm <= 520;
+  const matchingAlpineTrack = ALPINE_TRACKS.find((t) => t.stationId === targetStation.id);
 
   const handleCopyCoords = () => {
     const text = `${payload.lat.toFixed(4)}, ${payload.lon.toFixed(4)}`;
@@ -680,6 +682,23 @@ export function PolarContextMenu({
                   <span className="truncate">Enter {targetStation.shortName} Walk</span>
                 </span>
                 <span className="text-[10px] font-mono text-amber-300/80 shrink-0">1:1</span>
+              </button>
+            )}
+
+            {showNearWalk && matchingAlpineTrack && onLaunchAlpineTrack && (
+              <button
+                type="button"
+                onClick={() => {
+                  onLaunchAlpineTrack(matchingAlpineTrack, 'ski');
+                  onClose();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-sky-500/22 text-left transition-colors cursor-pointer group"
+              >
+                <span className="flex items-center gap-2 text-[11.5px] font-medium text-sky-200 truncate">
+                  <Mountain className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="truncate">Ski Ch {matchingAlpineTrack.chapter} to {targetStation.shortName}</span>
+                </span>
+                <span className="text-[10px] font-mono text-sky-300/85 shrink-0">~55s</span>
               </button>
             )}
           </div>

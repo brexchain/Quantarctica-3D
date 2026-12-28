@@ -15,6 +15,7 @@ import {
   Maximize2,
   Menu,
   Minimize2,
+  Mountain,
   Orbit,
   Plane,
   Scale,
@@ -25,6 +26,8 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { AlpineHubModal } from './components/AlpineHubModal';
+import { AlpineRunView } from './components/AlpineRunView';
 import { ContinentElevation3DModal } from './components/ContinentElevation3DModal';
 import { ControlDock } from './components/ControlDock';
 import { CountryFlag } from './components/CountryFlag';
@@ -42,6 +45,7 @@ import { SphereCapView } from './components/SphereCapView';
 import { StationWalkView } from './components/StationWalkView';
 import { SteeringCircle } from './components/SteeringCircle';
 import { SunriseSpinView } from './components/SunriseSpinView';
+import { ALPINE_TRACKS, type AlpineTrackSpec } from './data/alpineTracks';
 import { PLACE_LABELS, RESEARCH_STATIONS } from './data/antarcticaData';
 import { EARTH_OBLIQUITY_DEG, getTodayDayOfYear } from './data/astronomy';
 import {
@@ -63,6 +67,7 @@ import {
   requestAppFullscreen,
 } from './utils/fullscreen';
 import type {
+  AlpineStartMode,
   AppViewMode,
   CameraPreset,
   DockTab,
@@ -256,6 +261,9 @@ export default function App() {
   const prevBaseModeRef = useRef<SceneConfig['baseMode']>('topography');
   const infraHudRef = useRef<InfragreenAtlasHudHandle | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [alpineHubOpen, setAlpineHubOpen] = useState(false);
+  const [activeAlpineTrack, setActiveAlpineTrack] = useState<AlpineTrackSpec>(ALPINE_TRACKS[0]);
+  const [activeAlpineStartMode, setActiveAlpineStartMode] = useState<AlpineStartMode>('ski');
   const [contextMenu, setContextMenu] = useState<AtlasContextMenuPayload | null>(null);
   const viewModeRef = useRef<AppViewMode>('atlas');
   useEffect(() => {
@@ -844,6 +852,18 @@ export default function App() {
     controllerRef.current?.setSelectedFeature(feat);
   }, []);
 
+  const handleLaunchAlpineTrack = useCallback((track: AlpineTrackSpec, mode: AlpineStartMode) => {
+    if (vehicleActiveRef.current) {
+      setShowNavInGame(false);
+      controllerRef.current?.setVehicleActive(false);
+      setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+    }
+    setActiveAlpineTrack(track);
+    setActiveAlpineStartMode(mode);
+    setAlpineHubOpen(false);
+    setViewMode('alpine-run');
+  }, []);
+
   const activeStation =
     selectedFeature?.kind === 'station'
       ? RESEARCH_STATIONS.find((s) => s.id === selectedFeature.id)
@@ -866,6 +886,16 @@ export default function App() {
           weatherByStation={weatherByStation}
           onContextLost={() => setContextLost(true)}
           onExit={handleOpenAtlas}
+        />
+      ) : viewMode === 'alpine-run' ? (
+        <AlpineRunView
+          track={activeAlpineTrack}
+          startMode={activeAlpineStartMode}
+          onSelectTrack={handleLaunchAlpineTrack}
+          onEnterStationWalk={(stId) => handleOpenStationWalk(stId)}
+          onOpenHub={() => setAlpineHubOpen(true)}
+          onExit={handleOpenAtlas}
+          onContextLost={() => setContextLost(true)}
         />
       ) : (
         <GlassGlobeView config={glassConfig} onUpdateConfig={handleUpdateGlassConfig} />
@@ -988,7 +1018,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Responsive Top Header (mobile-friendly full tab visibility + compact horizontal vehicle rows) */}
+      {/* Responsive Top Header (hidden during dedicated 1:1 alpine-run HUD) */}
+      {viewMode !== 'alpine-run' && (
       <header className="fixed top-2 sm:top-3 inset-x-0 z-20 px-2 sm:px-4 pointer-events-none flex flex-col gap-1.5">
         {/* Top Navigation Row (auto-collapsed while driving/flying unless Menu is toggled) */}
         {(!vehicle.active || showNavInGame) && (
@@ -1173,6 +1204,16 @@ export default function App() {
             >
               <Flag className="w-3.5 h-3.5 shrink-0" />
               1911 Race
+            </button>
+            <button
+              type="button"
+              onClick={() => setAlpineHubOpen(true)}
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded bg-sky-600/90 hover:bg-sky-500 text-white border border-sky-400/70 text-[10.5px] sm:text-[11px] font-semibold shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+              title="Launch Alpine Ski & Wingsuit Tracks from Mountain Summits"
+            >
+              <Mountain className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">Ski & Fly</span>
+              <span className="hidden sm:inline">Alpine Ski & Fly</span>
             </button>
             <button
               type="button"
@@ -1366,6 +1407,7 @@ export default function App() {
           </div>
         )}
       </header>
+      )}
 
       {viewMode === 'atlas' && vehicle.active && vehicle.cameraMode === 'fpv' && (
         <FpvCockpitOverlay
@@ -1566,6 +1608,7 @@ export default function App() {
             onSelectFeature={handleSelectFeatureQuick}
             onEnterStationCam={handleEnterStationCam}
             onEnterStationWalk={(stId) => handleOpenStationWalk(stId)}
+            onLaunchAlpineTrack={handleLaunchAlpineTrack}
             onUpdateConfig={handleUpdateConfig}
             onToggleLayer={handleToggleLayer}
             onCameraPreset={handleCameraPreset}
@@ -1573,6 +1616,12 @@ export default function App() {
           />
         </>
       )}
+
+      <AlpineHubModal
+        open={alpineHubOpen}
+        onClose={() => setAlpineHubOpen(false)}
+        onLaunchTrack={handleLaunchAlpineTrack}
+      />
 
       {contextLost && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#070c15]/95 text-center p-6">

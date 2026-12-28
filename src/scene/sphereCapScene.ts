@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ANTARCTICA_COAST_LATLON } from '../data/antarcticaData';
+import { buildSculptedNpcExplorerMesh } from './explorerMesh';
 import {
   computeInstantSolarElevation,
   computeOrbitalState,
@@ -320,55 +321,19 @@ function createSouthernCapTextures(maxAnisotropy: number): {
   return { dayMap, nightMap };
 }
 
-/** Build composite procedural polar explorer NPC standing flush along +Y */
+/** Build sculpted triangle-mesh polar explorer NPC standing flush along +Y */
 function buildNpcExplorer(): THREE.Group {
   const g = new THREE.Group();
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72, metalness: 0.12 });
-  const parkaMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.52, metalness: 0.08 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.4, metalness: 0.15 });
-  const visorMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.15, metalness: 0.85 });
-
-  // Ground contact ring
   const pad = new THREE.Mesh(
     new THREE.RingGeometry(0.16, 0.22, 32),
-    new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
+    new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
   );
   pad.rotation.x = -Math.PI / 2;
   pad.position.y = 0.008;
   g.add(pad);
 
-  // Boots + legs
-  for (const sx of [-0.045, 0.045]) {
-    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.14, 10), darkMat);
-    leg.position.set(sx, 0.07, 0);
-    g.add(leg);
-  }
-  // Insulated parka torso
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.088, 0.18, 12), parkaMat);
-  torso.position.y = 0.22;
-  g.add(torso);
-  // Expedition backpack
-  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 0.06), trimMat);
-  pack.position.set(0, 0.23, -0.07);
-  g.add(pack);
-  // Head & ski goggles
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.055, 16, 12), parkaMat);
-  head.position.y = 0.35;
-  g.add(head);
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.026, 0.035), visorMat);
-  visor.position.set(0, 0.355, 0.045);
-  g.add(visor);
-  // Beacon antenna pole so NPC pops clearly at altitude
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.42, 8), trimMat);
-  pole.position.set(0.09, 0.28, -0.04);
-  g.add(pole);
-  const beacon = new THREE.Mesh(
-    new THREE.SphereGeometry(0.038, 12, 10),
-    new THREE.MeshBasicMaterial({ color: 0xfde047 })
-  );
-  beacon.position.set(0.09, 0.5, -0.04);
-  g.add(beacon);
-
+  const npc = buildSculptedNpcExplorerMesh(1.05, true);
+  g.add(npc);
   return g;
 }
 

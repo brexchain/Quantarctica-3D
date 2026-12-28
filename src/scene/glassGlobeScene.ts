@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { computeOrbitalState } from '../data/astronomy';
 import { ANTARCTICA_COAST_LATLON } from '../data/antarcticaData';
 import { createCoronaGlowTexture, createSunTexture } from './earthTextures';
+import { buildSculptedNpcExplorerMesh } from './explorerMesh';
 import type { GlassGlobeCameraPreset, GlassGlobeConfig } from '../types';
 
 const DEG2RAD = Math.PI / 180;
@@ -163,39 +164,8 @@ function buildNpcExplorerMesh(scale = 1): THREE.Group {
     )
   );
 
-  const boots = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.032 * scale, 0.042 * scale, 0.025 * scale, 10),
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7, metalness: 0.15 })
-  );
-  boots.position.y = 0.0125 * scale;
-  npc.add(boots);
-
-  const torso = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.028 * scale, 0.055 * scale, 6, 10),
-    new THREE.MeshStandardMaterial({
-      color: 0xf97316,
-      emissive: 0x9a3412,
-      emissiveIntensity: 0.5,
-      roughness: 0.48,
-      metalness: 0.08,
-    })
-  );
-  torso.position.y = 0.068 * scale;
-  npc.add(torso);
-
-  const helmet = new THREE.Mesh(
-    new THREE.SphereGeometry(0.024 * scale, 12, 10),
-    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25, metalness: 0.2 })
-  );
-  helmet.position.y = 0.125 * scale;
-  npc.add(helmet);
-
-  const visor = new THREE.Mesh(
-    new THREE.BoxGeometry(0.028 * scale, 0.014 * scale, 0.016 * scale),
-    new THREE.MeshBasicMaterial({ color: 0x22d3ee })
-  );
-  visor.position.set(0, 0.126 * scale, 0.018 * scale);
-  npc.add(visor);
+  const fig = buildSculptedNpcExplorerMesh(scale * 0.34, false);
+  npc.add(fig);
 
   return npc;
 }
