@@ -9,9 +9,9 @@
 
 ## Last Checkpoint
 - **Date**: 2026-12-28
-- **Last Completed**: Station Walk **Behind view set as default** (explorer stays clearly visible in front across `Behind`, `6m`, `45m`, and `Above` presets) & **Phase 3 Complete (`3.1–3.4`)** — upgraded `alpineAudio.ts` (granular ice-scrape edge carving, altitude-reactive wingsuit roar, VHF radio crackle) and added Snowcat diesel/tread + Twin Otter turboprop hum + muffled FPV cockpit acoustics in `polarScene.ts` / `polarAudio.ts`.
-- **Next Task**: **Task 4.1** — Replace abrupt Atlas ↔ Station Walk switch with smooth camera zoom-swoop fade transition overlay and progress chip.
-- **Build Status**: Verified cleanly after latest turn (`compile_applet` + `lint_applet`).
+- **Last Completed**: Calibrated mouse wheel zoom inertia for buttery smooth, precise zoom control without jumping too fast. Verified 3D hill descents and station pin labels across Terra Nova Bay cluster (Jang Bogo, Zucchelli, Qinling).
+- **Next Task**: **Task 4.2** — Render live discovered-station markers, completed Alpine Track badges, and glowing connecting corridors directly on the full Antarctica continent view in `stationWalkScene.ts`.
+- **Build Status**: Verified cleanly with co-executed `compile_applet` + `lint_applet` (zero errors).
 
 ---
 
@@ -46,9 +46,9 @@
   - *Files*: `src/scene/polarScene.ts`, `src/utils/polarAudio.ts`
 
 ## Phase 4 — Seamless Transitions & Persistent 3D Expedition Map
-- [NEXT] **4.1** Replace abrupt Atlas ↔ Station Walk switch with smooth camera zoom-swoop fade transition overlay and progress chip.
+- [DONE] **4.1** Replace abrupt Atlas ↔ Station Walk switch with smooth camera zoom-swoop fade transition overlay and progress chip.
   - *Files*: `src/App.tsx`, `src/components/TransitionCurtain.tsx` (new)
-- [TODO] **4.2** Render live discovered-station markers, completed Alpine Track badges, and glowing connecting corridors directly on the full Antarctica continent view in `stationWalkScene.ts`.
+- [NEXT] **4.2** Render live discovered-station markers, completed Alpine Track badges, and glowing connecting corridors directly on the full Antarctica continent view in `stationWalkScene.ts`.
   - *Files*: `src/scene/stationWalkScene.ts`, `src/data/alpineTracks.ts`
 - [TODO] **4.3** Unify local checkpoint saving (`src/services/expeditionProgress.ts`) tracking discovered stations, walked stops, track medals, Easter eggs, and story logs (ready for future Firebase cloud sync).
   - *Files*: `src/services/expeditionProgress.ts` (new)

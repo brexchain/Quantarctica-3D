@@ -75,8 +75,8 @@ export const ContinentStationsHudOverlay = forwardRef<
           const p = placed[j];
           const dx = Math.abs(cx - p.x);
           const dy = Math.abs(cy - p.y);
-          const reqX = st.isCurrent ? 28 : st.hasTrack ? minDistX * 0.78 : minDistX;
-          const reqY = st.isCurrent ? 18 : st.hasTrack ? minDistY * 0.82 : minDistY;
+          const reqX = st.isCurrent ? minDistX * 0.85 : st.hasTrack ? minDistX * 0.78 : minDistX;
+          const reqY = st.isCurrent ? minDistY * 0.85 : st.hasTrack ? minDistY * 0.82 : minDistY;
           if (dx < reqX && dy < reqY) {
             overlaps = true;
             break;

@@ -155,7 +155,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-export const DEFAULT_RELIEF_EXAGGERATION = 1.0;
+export const DEFAULT_RELIEF_EXAGGERATION = 3.0;
 export const MAX_RELIEF_EXAGGERATION = 10.0;
 export const CONTINENT_VIEW_ZOOM_M = 640;
 export const FULL_ANTARCTICA_ZOOM_M = 12800;
@@ -2714,22 +2714,39 @@ export class StationWalkSceneController {
       )
     );
 
-    // 4. All 63 Antarctic Stations rendered as clickable pins on the complete Antarctica map
+    // 4. All 63 Antarctic Stations rendered as sleek, nicely spaced 3D cones on the complete Antarctica map
     this.atlasStationMetas = [];
     const trackByStation = new Map(ALPINE_TRACKS.map((t) => [t.stationId, t]));
-    const pinHitGeo = this.trackGeo(new THREE.SphereGeometry(230, 8, 8));
+    const pinHitGeo = this.trackGeo(new THREE.SphereGeometry(65, 8, 8));
     const pinHitMat = this.trackMat(
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
     );
 
     const stationWorldMap = new Map<string, THREE.Vector3>();
 
+    // Step A: Pre-calculate raw projected positions and styling
+    interface StationPlacement {
+      st: (typeof RESEARCH_STATIONS)[number];
+      track: (typeof ALPINE_TRACKS)[number] | null;
+      isCurrent: boolean;
+      origX: number;
+      origZ: number;
+      x: number;
+      z: number;
+      sy: number;
+      colorHex: number;
+      pinH: number;
+      coneR: number;
+      coneH: number;
+    }
+
+    const placements: StationPlacement[] = [];
+
     for (let i = 0; i < RESEARCH_STATIONS.length; i++) {
       const st = RESEARCH_STATIONS[i];
       const [spx, spz] = latLonToXZ(st.lat, st.lon);
       const [slx, slz] = this.polarToContinentXZ(bp, spx, spz, stPolarX, stPolarZ);
       const sy = (sampleAtlasGridRawM(baseGrid, spx, spz) - refRawM) * exagScale;
-      stationWorldMap.set(st.id, new THREE.Vector3(slx, sy, slz));
 
       const track = trackByStation.get(st.id) ?? null;
       const isCurrent = st.id === bp.id;
@@ -2743,40 +2760,178 @@ export class StationWalkSceneController {
               ? 0x10b981
               : 0xfb923c;
 
-      const pinH = isCurrent ? 340 : track ? 230 : 145;
-      const padR = isCurrent ? 140 : track ? 92 : 60;
+      // Staggered heights: active hero station stands tallest, followed by Ski/Fly hubs, then year-round & seasonal bases
+      const pinH = isCurrent ? 250 : track ? 175 : st.type === 'Year-round' ? 125 : 95;
+      const coneR = isCurrent ? 14 : track ? 11 : 8.5;
+      const coneH = isCurrent ? 32 : track ? 24 : 18;
 
-      const ringGeo = this.trackGeo(new THREE.RingGeometry(padR * 0.55, padR, 20));
+      placements.push({
+        st,
+        track,
+        isCurrent,
+        origX: slx,
+        origZ: slz,
+        x: slx,
+        z: slz,
+        sy,
+        colorHex,
+        pinH,
+        coneR,
+        coneH,
+      });
+    }
+
+    // Step B: Multi-pass relaxed spring decluttering so clustered stations (Terra Nova Bay, King George Island, Larsemann Hills)
+    // have clear, distinctive spacing without colliding or overlapping!
+    const MIN_STATION_SPACING = 38; // meters in continent coordinate space
+    for (let iter = 0; iter < 14; iter++) {
+      for (let i = 0; i < placements.length; i++) {
+        for (let j = i + 1; j < placements.length; j++) {
+          const p1 = placements[i];
+          const p2 = placements[j];
+          const dx = p2.x - p1.x;
+          const dz = p2.z - p1.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 0.001) {
+            // Exactly coincident (co-located bases), nudge in deterministic angle
+            const ang = (j * 1.618) % (Math.PI * 2);
+            p2.x += Math.cos(ang) * MIN_STATION_SPACING * 0.55;
+            p2.z += Math.sin(ang) * MIN_STATION_SPACING * 0.55;
+            continue;
+          }
+          if (dist < MIN_STATION_SPACING) {
+            const overlap = MIN_STATION_SPACING - dist;
+            const nx = dx / dist;
+            const nz = dz / dist;
+            if (p1.isCurrent) {
+              // Current station stays anchored firmly at its true coordinates
+              p2.x += nx * overlap;
+              p2.z += nz * overlap;
+            } else if (p2.isCurrent) {
+              p1.x -= nx * overlap;
+              p1.z -= nz * overlap;
+            } else {
+              p1.x -= nx * overlap * 0.5;
+              p1.z -= nz * overlap * 0.5;
+              p2.x += nx * overlap * 0.5;
+              p2.z += nz * overlap * 0.5;
+            }
+          }
+        }
+      }
+    }
+
+    // Step C: Render sleek 3D cones and clean ground pads for each station
+    for (let i = 0; i < placements.length; i++) {
+      const pl = placements[i];
+      const { st, track, isCurrent, x, z, origX, origZ, sy, colorHex, pinH, coneR, coneH } = pl;
+      stationWorldMap.set(st.id, new THREE.Vector3(x, sy, z));
+
+      // If station was spaced outward from its original ground point, draw a subtle thin tether line
+      const offsetDist = Math.hypot(x - origX, z - origZ);
+      if (offsetDist > 5) {
+        const tetherGeo = this.trackGeo(
+          new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(origX, sy + 1.2, origZ),
+            new THREE.Vector3(x, sy + 1.2, z),
+          ])
+        );
+        const tetherMat = this.trackMat(
+          new THREE.LineBasicMaterial({
+            color: colorHex,
+            transparent: true,
+            opacity: 0.35,
+          })
+        );
+        this.continentAtlasGroup.add(new THREE.Line(tetherGeo, tetherMat));
+
+        // Subtle anchor dot at exact true ground origin
+        const origDotGeo = this.trackGeo(new THREE.RingGeometry(1.5, 4, 12));
+        origDotGeo.rotateX(-Math.PI / 2);
+        const origDotMat = this.trackMat(
+          new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.5, side: THREE.DoubleSide })
+        );
+        const origDot = new THREE.Mesh(origDotGeo, origDotMat);
+        origDot.position.set(origX, sy + 1.2, origZ);
+        this.continentAtlasGroup.add(origDot);
+      }
+
+      // 1. Sleek, refined ground neon pad ring (compact footprint)
+      const padR = isCurrent ? 20 : track ? 15 : 10;
+      const ringGeo = this.trackGeo(new THREE.RingGeometry(padR * 0.65, padR, 20));
       ringGeo.rotateX(-Math.PI / 2);
       const ringMat = this.trackMat(
         new THREE.MeshBasicMaterial({
           color: colorHex,
           side: THREE.DoubleSide,
           transparent: true,
-          opacity: isCurrent ? 0.95 : 0.72,
+          opacity: isCurrent ? 0.95 : 0.68,
           depthWrite: false,
         })
       );
       const ring = new THREE.Mesh(ringGeo, ringMat);
-      ring.position.set(slx, sy + 14, slz);
+      ring.position.set(x, sy + 2.5, z);
       this.continentAtlasGroup.add(ring);
 
-      const stemGeo = this.trackGeo(new THREE.CylinderGeometry(8, 16, pinH, 8));
-      const stemMat = this.trackMat(new THREE.MeshBasicMaterial({ color: colorHex }));
+      // 2. Slender tapered needle sightline column
+      const stemGeo = this.trackGeo(new THREE.CylinderGeometry(0.8, 2.2, pinH, 8));
+      const stemMat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: colorHex,
+          transparent: true,
+          opacity: isCurrent ? 0.92 : 0.75,
+        })
+      );
       const stem = new THREE.Mesh(stemGeo, stemMat);
-      stem.position.set(slx, sy + pinH * 0.5, slz);
+      stem.position.set(x, sy + pinH * 0.5, z);
       this.continentAtlasGroup.add(stem);
 
-      const headGeo = track
-        ? this.trackGeo(new THREE.OctahedronGeometry(isCurrent ? 68 : 50, 0))
-        : this.trackGeo(new THREE.SphereGeometry(isCurrent ? 58 : 34, 10, 10));
-      const headMat = this.trackMat(new THREE.MeshBasicMaterial({ color: colorHex }));
-      const head = new THREE.Mesh(headGeo, headMat);
-      head.position.set(slx, sy + pinH + 34, slz);
-      this.continentAtlasGroup.add(head);
+      // 3. Nicer 3D Cone marker: inverted sleek cone pointing down into the sightline tip
+      const coneGeo = this.trackGeo(new THREE.ConeGeometry(coneR, coneH, 8));
+      coneGeo.rotateX(Math.PI); // Inverted 3D cone pin pointing down!
+      const coneMat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: colorHex,
+        })
+      );
+      const cone = new THREE.Mesh(coneGeo, coneMat);
+      cone.position.set(x, sy + pinH + coneH * 0.5, z);
+      this.continentAtlasGroup.add(cone);
 
+      // 4. Faceted crystal apex gem / halo on top of the cone
+      const gemGeo = track
+        ? this.trackGeo(new THREE.OctahedronGeometry(coneR * 0.75, 0))
+        : this.trackGeo(new THREE.CylinderGeometry(coneR * 0.85, coneR * 0.7, 3.5, 8));
+      const gemMat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: colorHex,
+        })
+      );
+      const gem = new THREE.Mesh(gemGeo, gemMat);
+      gem.position.set(x, sy + pinH + coneH + 2.0, z);
+      this.continentAtlasGroup.add(gem);
+
+      // Extra illuminated beacon ring for the current active hero station
+      if (isCurrent) {
+        const heroHaloGeo = this.trackGeo(new THREE.RingGeometry(coneR * 1.35, coneR * 1.7, 24));
+        heroHaloGeo.rotateX(-Math.PI / 2);
+        const heroHaloMat = this.trackMat(
+          new THREE.MeshBasicMaterial({
+            color: 0x38bdf8,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.85,
+            depthWrite: false,
+          })
+        );
+        const heroHalo = new THREE.Mesh(heroHaloGeo, heroHaloMat);
+        heroHalo.position.set(x, sy + pinH + coneH * 0.5, z);
+        this.continentAtlasGroup.add(heroHalo);
+      }
+
+      // Clickable proxy hit sphere
       const hit = new THREE.Mesh(pinHitGeo, pinHitMat);
-      hit.position.copy(head.position);
+      hit.position.copy(cone.position);
       hit.userData.landmark = {
         id: `atlas-station-${st.id}`,
         name: st.name,
@@ -2784,8 +2939,8 @@ export class StationWalkSceneController {
           ? `Antarctic Station · Ch ${String(track.chapter).padStart(2, '0')} Ski/Fly Hub`
           : `Antarctic Station · ${st.type}`,
         dimensionsLabel: `${st.country} · ${st.elevationM.toLocaleString()} m ASL`,
-        xM: slx,
-        zM: slz,
+        xM: x,
+        zM: z,
         summary: track
           ? `${track.name}: ${track.summary} Click to enter ${st.shortName} in Station Walk.`
           : `${st.notes} Click to enter ${st.shortName} in Station Walk.`,
@@ -2805,7 +2960,7 @@ export class StationWalkSceneController {
         hasTrack: track !== null,
         trackChapter: track?.chapter ?? null,
         isCurrent,
-        anchorWorld: new THREE.Vector3(slx, sy + pinH + 85, slz),
+        anchorWorld: new THREE.Vector3(x, sy + pinH + coneH + 18, z),
       });
     }
 
@@ -3956,10 +4111,11 @@ export class StationWalkSceneController {
     e.preventDefault();
     const dir = Math.sign(e.deltaY);
     if (dir === 0) return;
-    const scaleBase = Math.max(12, this.targetZoomPullbackM);
+    const scaleBase = Math.max(10, this.targetZoomPullbackM);
+    // Smooth, calibrated zoom steps so scrolling is never too fast
     const step = dir > 0
-      ? Math.max(8, scaleBase * 0.42)
-      : -Math.max(8, scaleBase * 0.34);
+      ? Math.min(120, Math.max(4, scaleBase * 0.18))
+      : -Math.min(120, Math.max(4, scaleBase * 0.16));
     this.zoomBy(step);
   };
 
