@@ -162,6 +162,8 @@ export interface WalkTelemetry {
   autoWalkActive: boolean;
   underDeck: boolean;
   infragreenActive: boolean;
+  triangleMeshActive: boolean;
+  zoomPullbackM: number;
   selectedLandmark: {
     id: string;
     name: string;

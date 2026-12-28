@@ -10,11 +10,15 @@ import {
   Grid,
   LogOut,
   MapPin,
+  Maximize2,
   Mountain,
   RotateCcw,
   Search,
+  Triangle,
   Video,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { RESEARCH_STATIONS } from '../data/antarcticaData';
 import {
@@ -110,6 +114,8 @@ export function StationWalkView({
     autoWalkActive: false,
     underDeck: false,
     infragreenActive: false,
+    triangleMeshActive: true,
+    zoomPullbackM: 0,
     selectedLandmark: null,
   });
 
@@ -164,6 +170,15 @@ export function StationWalkView({
       controllerRef.current?.setShowMetricGrid(next);
       return next;
     });
+  };
+
+  const handleToggleTriangleMesh = () => {
+    controllerRef.current?.setShowTriangleMesh(!telemetry.triangleMeshActive);
+  };
+
+  const handleWholeSite = () => {
+    setEyePreset('aerial-45m');
+    controllerRef.current?.setWholeSiteOverview();
   };
 
   const handleJumpStop = (stop: WalkStopSpec) => {
@@ -407,7 +422,7 @@ export function StationWalkView({
       {!telemetry.infragreenActive && (
         <div className="fixed bottom-4 left-5 z-20 pointer-events-none hidden sm:block">
           <p className="text-[10.5px] font-mono text-slate-300/90 bg-[#09101e]/85 border border-slate-800 rounded px-2.5 py-1">
-            Drag look · WASD walk · Shift jog · Click snow/rock to walk · 45m Site activates Infragreen Continent Horizon
+            Drag orbit/look · Scroll zoom out · WASD walk · Click snow/rock to walk · 6m/45m look down on site
           </p>
         </div>
       )}
@@ -567,6 +582,19 @@ export function StationWalkView({
               </button>
               <button
                 type="button"
+                onClick={handleToggleTriangleMesh}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                  telemetry.triangleMeshActive
+                    ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400/60 font-semibold'
+                    : 'bg-slate-800/70 text-slate-400 border-slate-700 hover:text-slate-200'
+                }`}
+                title="Toggle faceted triangle relief mesh over hills and valleys"
+              >
+                <Triangle className="w-3 h-3" />
+                Tri Mesh
+              </button>
+              <button
+                type="button"
                 onClick={handleToggleGrid}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                   showGrid
@@ -664,14 +692,14 @@ export function StationWalkView({
                 })}
               </div>
 
-              {/* Eye Height Presets (45m Site auto-activates Infragreen Vision & Continents) */}
-              <div className="flex items-center gap-1">
+              {/* Eye Height Presets + Zoom Out Overview (45m Site & Whole Site inspect entire terrain relief) */}
+              <div className="flex items-center gap-1 flex-wrap">
                 <span className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-400 mr-1 whitespace-nowrap">
                   <Eye className="w-3 h-3 text-emerald-400" />
                   Eye
                 </span>
                 {EYE_PRESETS.map((p) => {
-                  const active = eyePreset === p.id;
+                  const active = eyePreset === p.id && telemetry.zoomPullbackM < 250;
                   return (
                     <button
                       key={p.id}
@@ -687,6 +715,42 @@ export function StationWalkView({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => controllerRef.current?.zoomBy(-90)}
+                  aria-label="Zoom in"
+                  title="Zoom in toward station"
+                  className="p-1 rounded bg-slate-800/75 text-slate-300 hover:bg-slate-700 hover:text-white border border-slate-700/70 cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => controllerRef.current?.zoomBy(90)}
+                  aria-label="Zoom out"
+                  title="Zoom out to inspect hills & valleys"
+                  className="p-1 rounded bg-slate-800/75 text-slate-300 hover:bg-slate-700 hover:text-white border border-slate-700/70 cursor-pointer"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleWholeSite}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10.5px] font-mono cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    telemetry.zoomPullbackM >= 250
+                      ? 'bg-cyan-400 text-slate-950 font-semibold'
+                      : 'bg-slate-800/65 text-cyan-200 hover:bg-slate-700 border border-cyan-500/40'
+                  }`}
+                  title="Pull camera far back looking down on entire station valley and ridges"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  Whole Site
+                </button>
+                {telemetry.zoomPullbackM > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[9.5px] font-mono tabular-nums text-cyan-300 whitespace-nowrap">
+                    +{telemetry.zoomPullbackM}m
+                  </span>
+                )}
               </div>
             </div>
           </div>

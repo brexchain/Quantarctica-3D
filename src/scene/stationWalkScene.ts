@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { sampleTerrain } from '../data/antarcticaData';
+import { latLonToXZ } from '../data/polarMath';
 import { getWalkStationBlueprint } from '../data/stationWalkData';
 import type {
   ProjectedContinentHud,
@@ -81,38 +83,93 @@ function fbm2D(x: number, z: number): number {
   );
 }
 
+function ridged2D(x: number, z: number): number {
+  const n1 = 1 - Math.abs(valueNoise2D(x, z) * 2 - 1);
+  const n2 = 1 - Math.abs(valueNoise2D(x * 2.25 + 4.7, z * 2.25 - 3.1) * 2 - 1);
+  return n1 * n1 * 0.65 + n2 * n2 * 0.35;
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
 }
 
+const REGIONAL_GRID_N = 25;
+const REGIONAL_GRID_SPAN_M = 28000;
+const regionalTopoCache = new Map<string, Float32Array>();
+
+function getRegionalTopoGrid(bp: WalkStationBlueprint): Float32Array {
+  const cached = regionalTopoCache.get(bp.id);
+  if (cached) return cached;
+
+  const grid = new Float32Array(REGIONAL_GRID_N * REGIONAL_GRID_N);
+  const [cx, cz] = latLonToXZ(bp.lat, bp.lon);
+  const centerElev = sampleTerrain(cx, cz).iceSurfaceM;
+  const cosLat = Math.max(0.18, Math.cos(bp.lat * DEG2RAD));
+
+  for (let iz = 0; iz < REGIONAL_GRID_N; iz++) {
+    const vz = ((iz / (REGIONAL_GRID_N - 1)) * 2 - 1) * REGIONAL_GRID_SPAN_M;
+    for (let ix = 0; ix < REGIONAL_GRID_N; ix++) {
+      const vx = ((ix / (REGIONAL_GRID_N - 1)) * 2 - 1) * REGIONAL_GRID_SPAN_M;
+      // Map local meters to real ~90 km Antarctic regional geography around the station
+      const dLat = (-vz / 111132) * 3.1;
+      const dLon = (vx / (111320 * cosLat)) * 3.1;
+      const [sx, sz] = latLonToXZ(bp.lat + dLat, bp.lon + dLon);
+      const s = sampleTerrain(sx, sz);
+      let delta = s.iceSurfaceM - centerElev;
+      if (!s.isLand && !s.isIceShelf) {
+        // Sea ice / open ocean sits cleanly below coastal rock ledges
+        delta = Math.min(delta, -Math.min(48, Math.max(16, bp.baseElevationM * 0.25)));
+      }
+      grid[iz * REGIONAL_GRID_N + ix] = Math.max(-260, Math.min(1400, delta * 0.44));
+    }
+  }
+
+  regionalTopoCache.set(bp.id, grid);
+  return grid;
+}
+
+function sampleRegionalDeltaM(bp: WalkStationBlueprint, xM: number, zM: number): number {
+  const grid = getRegionalTopoGrid(bp);
+  const u = Math.max(0, Math.min(1, (xM / REGIONAL_GRID_SPAN_M + 1) * 0.5)) * (REGIONAL_GRID_N - 1);
+  const v = Math.max(0, Math.min(1, (zM / REGIONAL_GRID_SPAN_M + 1) * 0.5)) * (REGIONAL_GRID_N - 1);
+  const i0 = Math.min(REGIONAL_GRID_N - 2, Math.floor(u));
+  const j0 = Math.min(REGIONAL_GRID_N - 2, Math.floor(v));
+  const fu = u - i0;
+  const fv = v - j0;
+  const a = grid[j0 * REGIONAL_GRID_N + i0];
+  const b = grid[j0 * REGIONAL_GRID_N + i0 + 1];
+  const c = grid[(j0 + 1) * REGIONAL_GRID_N + i0];
+  const d = grid[(j0 + 1) * REGIONAL_GRID_N + i0 + 1];
+  return (a + (b - a) * fu) * (1 - fv) + (c + (d - c) * fu) * fv;
+}
+
 export function terrainHeightAt(bp: WalkStationBlueprint, xM: number, zM: number): number {
   const dist = Math.hypot(xM, zM);
+  const apronFlat = smoothstep(46, 118, dist);
+  const macroBlend = smoothstep(85, 650, dist);
+  const regionalDelta = sampleRegionalDeltaM(bp, xM, zM) * macroBlend;
+
+  // Multi-scale local hills, moraine saddles, and carved glacial valleys starting cleanly beyond the 50 m pad
+  const hillPrimary = (ridged2D(xM * 0.0042 + 1.8, zM * 0.0042 - 2.3) - 0.36);
+  const hillBroad = (fbm2D(xM * 0.0018 - 3.7, zM * 0.0018 + 4.1) - 0.48);
+  const valleyCut =
+    Math.pow(Math.abs(Math.sin(xM * 0.0036 + zM * 0.0024 + fbm2D(xM * 0.002, zM * 0.002) * 2.6)), 0.72) - 0.62;
+
   let h = 0;
 
   if (bp.id === 'troll') {
-    // Flat graded gravel/rock shelf around main station (r < 68 m)
-    const padBlend = smoothstep(55, 135, dist);
-    const localGentle = (fbm2D(xM * 0.03, zM * 0.03) - 0.5) * 1.1;
-    // Valley drops gently north toward blue-ice runway (-Z)
-    const northDrop = zM < -30 ? 0 : -smoothstep(45, 2200, Math.max(0, zM)) * 68;
-    // Steep gneiss foothills starting south behind the station (+Z? Wait: azimuth 175° is +Z!)
-    // Let's keep startPos (+44m Z) flat apron, and cliff is behind station at -Z or +Z?
-    // Check stationWalkData: 'cliff' stop is at zM = -52, lookYawDeg = 185 (looking South +Z) or North?
-    // Wait: azimuth 175° is South (+Z). Let's make South cliff rise beyond dist > 180m in +Z?
-    // Wait: startPos is zM=+44 looking yaw 14° (North toward main hall at zM=0).
-    // Stop 'cliff' is at zM=-52 looking yaw 185° (South across station) -> Jutulsessen cliff is azimuth 175° (+Z)!
-    // Wait, if startPos is at zM=+44, the cliff at distM=1950m azimuth 175° (+Z) sits 1.95 km behind the user!
-    const microRock = (fbm2D(xM * 0.014 + 4.2, zM * 0.014 - 1.9) - 0.45) * 16 * padBlend;
-    h = localGentle * (0.25 + 0.75 * padBlend) + microRock + northDrop;
+    const localGentle = (fbm2D(xM * 0.028, zM * 0.028) - 0.5) * 1.1;
+    const northDrop = zM < -30 ? 0 : -smoothstep(55, 2200, Math.max(0, zM)) * 62;
+    const rockHills = (hillPrimary * 64 + hillBroad * 42 + valleyCut * 48) * apronFlat;
+    h = localGentle * (0.2 + 0.8 * apronFlat) + rockHills + northDrop + regionalDelta;
   } else if (bp.biome === 'ice-shelf') {
-    // Flat floating Ice Shelf with subtle wind-carved sastrugi
-    const apronFlat = smoothstep(42, 110, dist);
     const sastrugi =
-      (Math.sin(xM * 0.17 + zM * 0.09 + fbm2D(xM * 0.05, zM * 0.05) * 2.5) * 0.22 +
-        (fbm2D(xM * 0.03, zM * 0.03) - 0.5) * 0.45) *
+      (Math.sin(xM * 0.16 + zM * 0.08 + fbm2D(xM * 0.04, zM * 0.04) * 2.5) * 0.25 +
+        (fbm2D(xM * 0.012, zM * 0.012) - 0.5) * 2.4) *
       apronFlat;
-    h = sastrugi;
+    const shelfSwells = (hillBroad * 14 + valleyCut * 8.5) * smoothstep(75, 360, dist);
+    h = sastrugi + shelfSwells + regionalDelta * 0.35;
 
     // Carved subsurface snow cavern ramp mouth in front of nm-garage-ramp (x in [-5.5, 5.5], z in [11, 44])
     if (Math.abs(xM) < 7.2 && zM > 9 && zM < 44) {
@@ -129,26 +186,23 @@ export function terrainHeightAt(bp: WalkStationBlueprint, xM: number, zM: number
       }
     }
   } else if (bp.biome === 'ice-plateau') {
-    // High interior polar ice sheet: gently undulating snowfields & wind-carved sastrugi
-    const apronFlat = smoothstep(46, 120, dist);
+    // High interior polar ice sheet: rolling snow dunes, glacial troughs & sastrugi ridges
     const sastrugi =
-      (Math.sin(xM * 0.14 + zM * 0.08 + fbm2D(xM * 0.04, zM * 0.04) * 2.4) * 0.25 +
-        (fbm2D(xM * 0.015, zM * 0.015) - 0.5) * 3.8) *
+      (Math.sin(xM * 0.13 + zM * 0.07 + fbm2D(xM * 0.035, zM * 0.035) * 2.4) * 0.32 +
+        (fbm2D(xM * 0.008, zM * 0.008) - 0.5) * 8.5) *
       apronFlat;
-    h = sastrugi;
+    const iceValleys = (hillBroad * 28 + valleyCut * 18) * smoothstep(68, 380, dist);
+    h = sastrugi + iceValleys + regionalDelta * 0.55;
   } else if (bp.biome === 'nunatak-rock') {
-    const padBlend = smoothstep(55, 135, dist);
-    const localGentle = (fbm2D(xM * 0.03, zM * 0.03) - 0.5) * 1.1;
-    const northDrop = zM < -30 ? 0 : -smoothstep(45, 2200, Math.max(0, zM)) * 42;
-    const microRock = (fbm2D(xM * 0.014 + 4.2, zM * 0.014 - 1.9) - 0.45) * 16 * padBlend;
-    h = localGentle * (0.25 + 0.75 * padBlend) + microRock + northDrop;
+    const localGentle = (fbm2D(xM * 0.028, zM * 0.028) - 0.5) * 1.1;
+    const nunatakRelief = (hillPrimary * 68 + hillBroad * 45 + valleyCut * 44) * apronFlat;
+    h = localGentle * (0.2 + 0.8 * apronFlat) + nunatakRelief + regionalDelta;
   } else {
-    // Coastal island / Peninsula: rocky outcrop plateau (radius ~300 m) dropping into sea ice
-    const padFlat = smoothstep(58, 125, dist);
-    const islandNoise = (fbm2D(xM * 0.016 + 11.4, zM * 0.016 + 5.7) - 0.44) * 14 * padFlat;
-    const coastFactor = smoothstep(230, 420, dist);
-    const drop = Math.min(35, Math.max(10, bp.baseElevationM));
-    h = islandNoise * (1 - coastFactor * 0.85) - coastFactor * drop;
+    // Coastal island / Peninsula: sculpted rock hills & glacial coves dropping into surrounding sea ice
+    const islandRelief = (hillPrimary * 58 + hillBroad * 38 + valleyCut * 36) * apronFlat;
+    const coastFactor = smoothstep(310, 620, dist);
+    const drop = Math.min(44, Math.max(14, bp.baseElevationM * 0.45));
+    h = islandRelief * (1 - coastFactor * 0.72) - coastFactor * drop + regionalDelta;
   }
 
   // Add all real horizon mountain massifs, nunataks, and continental ice escarpments
@@ -160,7 +214,6 @@ export function terrainHeightAt(bp: WalkStationBlueprint, xM: number, zM: number
 
     const dx = xM - cx;
     const dz = zM - cz;
-    // Project along tangent (across ridge) and radial (depth of ridge)
     const rx = Math.cos(az);
     const rz = Math.sin(az);
     const along = dx * rx + dz * rz;
@@ -171,7 +224,6 @@ export function terrainHeightAt(bp: WalkStationBlueprint, xM: number, zM: number
     const q = (along * along) / (sigmaAlong * sigmaAlong) + (perp * perp) / (sigmaPerp * sigmaPerp);
     if (q < 8.5) {
       const env = Math.exp(-q);
-      // Craggy alpine ridgeline modulation for rock peaks vs smooth dome for ice rises
       const isIce =
         ridge.name.toLowerCase().includes('ice') || ridge.name.toLowerCase().includes('shelf');
       const crag = isIce
@@ -312,14 +364,19 @@ export class StationWalkSceneController {
   private blueprint: WalkStationBlueprint;
   private eyePreset: WalkEyePreset = 'walk-2m';
   private showMetricGrid = true;
+  private showTriangleMesh = true;
   private infragreenMode = false;
   private continentMetas: ContinentLandmarkMeta[] = [];
   private readonly projVec = new THREE.Vector3();
 
   private playerX = 0;
   private playerZ = 44;
+  private targetPlayerX: number | null = null;
+  private targetPlayerZ: number | null = null;
   private eyeHeightM = 2.0;
   private targetEyeHeightM = 2.0;
+  private zoomPullbackM = 0;
+  private targetZoomPullbackM = 0;
   private yawRad = 0;
   private pitchRad = 0;
   private targetYawRad = 0;
@@ -330,6 +387,9 @@ export class StationWalkSceneController {
 
   private interactables: THREE.Object3D[] = [];
   private terrainMeshes: THREE.Object3D[] = [];
+  private terrainSurfaceMats: THREE.MeshStandardMaterial[] = [];
+  private terrainWireMats: THREE.MeshBasicMaterial[] = [];
+  private terrainWireMeshes: THREE.Mesh[] = [];
   private boxColliders: BoxCollider[] = [];
   private circleColliders: CircleCollider[] = [];
   private animatedTurbineRotors: THREE.Object3D[] = [];
@@ -535,6 +595,9 @@ export class StationWalkSceneController {
     this.continentMetas = [];
     this.interactables = [];
     this.terrainMeshes = [];
+    this.terrainSurfaceMats = [];
+    this.terrainWireMats = [];
+    this.terrainWireMeshes = [];
     this.boxColliders = [];
     this.circleColliders = [];
     this.animatedTurbineRotors = [];
@@ -638,53 +701,62 @@ export class StationWalkSceneController {
   }
 
   private buildInnerTerrain(bp: WalkStationBlueprint, detailTex: THREE.Texture): void {
-    const size = 360;
-    const segs = 144;
+    const size = 840;
+    const segs = 148;
     const geo = this.trackGeo(new THREE.PlaneGeometry(size, size, segs, segs));
     geo.rotateX(-Math.PI / 2);
 
     const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      pos.setY(i, terrainHeightAt(bp, x, z));
+    }
+
+    geo.computeVertexNormals();
+    const normAttr = geo.attributes.normal as THREE.BufferAttribute;
     const colors = new Float32Array(pos.count * 3);
     const c = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
+      const y = pos.getY(i);
       const z = pos.getZ(i);
-      const y = terrainHeightAt(bp, x, z);
-      pos.setY(i, y);
-
+      const ny = normAttr.getY(i); // 1 = flat, < 0.85 = steep slope
+      const slopeSteep = Math.max(0, Math.min(1, (0.94 - ny) * 3.8));
       const dist = Math.hypot(x, z);
+
       if (bp.biome === 'ice-shelf' || bp.biome === 'ice-plateau') {
-        // Pure compacted snow shelf/plateau + dark ramp floor in Neumayer garage trench
-        if (bp.id === 'neumayer' && Math.abs(x) < 5.5 && z > 10 && zMInRange(z, 10, 40) && y < -0.5) {
+        if (bp.id === 'neumayer' && Math.abs(x) < 5.5 && zMInRange(z, 10, 40) && y < -0.5) {
           c.set('#64748b');
         } else {
-          const driftShade = 0.92 + 0.08 * fbm2D(x * 0.04, z * 0.04);
-          c.setRGB(0.91 * driftShade, 0.95 * driftShade, 0.99 * driftShade);
+          // Glacial blue tint in low valleys & crisp white wind-packed crests
+          const valleyBlue = Math.max(0, Math.min(1, (-y + 4) / 22));
+          c.setRGB(
+            0.94 - valleyBlue * 0.22 - slopeSteep * 0.08,
+            0.97 - valleyBlue * 0.09 - slopeSteep * 0.05,
+            1.0
+          );
         }
       } else if (bp.biome === 'nunatak-rock') {
-        const rockMix = fbm2D(x * 0.035 + 2.1, z * 0.035 - 5.4);
-        const padFactor = 1 - smoothstep(42, 95, dist);
-        if (padFactor > 0.35 || rockMix > 0.46) {
-          // Dark Jutulsessen biotite-gneiss gravel & bedrock
+        const padFactor = 1 - smoothstep(42, 90, dist);
+        const rockExposed = padFactor > 0.35 || slopeSteep > 0.32 || fbm2D(x * 0.032 + 2.1, z * 0.032 - 5.4) > 0.48;
+        if (rockExposed) {
           const shade = 0.78 + 0.34 * hash2D(Math.round(x), Math.round(z));
-          c.setRGB(0.24 * shade, 0.25 * shade, 0.28 * shade);
+          c.setRGB(0.25 * shade, 0.26 * shade, 0.30 * shade);
         } else {
-          // Wind-blown snow patches on rock shelves
-          c.set('#dbeafe');
+          const valleyBlue = Math.max(0, Math.min(1, (-y + 2) / 36));
+          c.setRGB(0.90 - valleyBlue * 0.18, 0.94 - valleyBlue * 0.08, 0.99);
         }
       } else {
-        // Syowa East Ongul Island: exposed brownish-charcoal coastal gneiss rock + snow drifts + sea ice
-        if (y < -20) {
-          c.set('#d2e6f7'); // frozen sea ice
+        if (y < -18) {
+          c.set('#cbe3f7'); // frozen sea ice
+        } else if (slopeSteep > 0.28 || (dist < 46 && fbm2D(x * 0.06, z * 0.06) < 0.65)) {
+          const shade = 0.78 + 0.32 * fbm2D(x * 0.08, z * 0.08);
+          c.setRGB(0.32 * shade, 0.29 * shade, 0.28 * shade);
         } else {
-          const snowPatch = fbm2D(x * 0.045 - 3.1, z * 0.045 + 8.2);
-          if (snowPatch > 0.56 && dist > 38) {
-            c.set('#e6f0fa');
-          } else {
-            const shade = 0.8 + 0.32 * fbm2D(x * 0.09, z * 0.09);
-            c.setRGB(0.32 * shade, 0.29 * shade, 0.28 * shade);
-          }
+          const valleyBlue = Math.max(0, Math.min(1, (-y + 4) / 30));
+          c.setRGB(0.91 - valleyBlue * 0.16, 0.95 - valleyBlue * 0.07, 0.99);
         }
       }
       colors[i * 3] = c.r;
@@ -693,36 +765,55 @@ export class StationWalkSceneController {
     }
 
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.computeVertexNormals();
 
     const mat = this.trackMat(
       new THREE.MeshStandardMaterial({
         vertexColors: true,
         map: detailTex,
-        roughness: bp.biome === 'ice-shelf' ? 0.74 : 0.9,
-        metalness: 0.02,
+        roughness: bp.biome === 'ice-shelf' ? 0.74 : 0.88,
+        metalness: 0.03,
+        flatShading: this.showTriangleMesh,
       })
     );
+    this.terrainSurfaceMats.push(mat);
+
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     this.worldGroup.add(mesh);
     this.terrainMeshes.push(mesh);
+
+    // Crisp topographic triangle wireframe overlay for inspecting hills & valleys
+    const wireMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: this.infragreenMode ? 0x34d399 : 0x38bdf8,
+        wireframe: true,
+        transparent: true,
+        opacity: this.infragreenMode ? 0.42 : 0.32,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    );
+    this.terrainWireMats.push(wireMat);
+
+    const wireMesh = new THREE.Mesh(geo, wireMat);
+    wireMesh.visible = this.showTriangleMesh;
+    this.worldGroup.add(wireMesh);
+    this.terrainWireMeshes.push(wireMesh);
   }
 
   private buildOuterHorizonTerrain(bp: WalkStationBlueprint): void {
-    const radialSteps = 74;
-    const angularSteps = 128;
-    const rMin = 175;
+    const radialSteps = 84;
+    const angularSteps = 144;
+    const rMin = 415;
     const rMax = 26500;
 
     const vertices: number[] = [];
-    const colors: number[] = [];
     const indices: number[] = [];
-    const c = new THREE.Color();
 
     for (let ir = 0; ir <= radialSteps; ir++) {
       const t = ir / radialSteps;
-      // Exponential radial spacing keeps 200 m - 3 km transitions crisp while reaching 26.5 km
       const r = rMin * Math.pow(rMax / rMin, t);
       for (let ia = 0; ia <= angularSteps; ia++) {
         const theta = (ia / angularSteps) * Math.PI * 2;
@@ -730,29 +821,6 @@ export class StationWalkSceneController {
         const z = -Math.cos(theta) * r;
         const y = terrainHeightAt(bp, x, z);
         vertices.push(x, y, z);
-
-        if (bp.biome === 'ice-shelf' || bp.biome === 'ice-plateau') {
-          if (y < -15) {
-            c.set('#bfd8ee');
-          } else {
-            const slopeTint = Math.min(1, y / 180);
-            c.setRGB(0.9 - slopeTint * 0.06, 0.94 - slopeTint * 0.03, 0.98);
-          }
-        } else {
-          // Steep nunatak cliffs & coastal outcrops expose dark rock when elevated or sloped
-          const rockExposed =
-            bp.biome === 'nunatak-rock'
-              ? y > 85 && fbm2D(x * 0.0018, z * 0.0018) > 0.44
-              : y > -18 && y < 120 && fbm2D(x * 0.0025, z * 0.0025) > 0.47;
-          if (rockExposed) {
-            c.set('#374151');
-          } else if (y < -20) {
-            c.set('#cde2f4');
-          } else {
-            c.set('#e8f2fb');
-          }
-        }
-        colors.push(c.r, c.g, c.b);
       }
     }
 
@@ -769,21 +837,82 @@ export class StationWalkSceneController {
 
     const geo = this.trackGeo(new THREE.BufferGeometry());
     geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     geo.setIndex(indices);
     geo.computeVertexNormals();
+
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const norm = geo.attributes.normal as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const c = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      const slopeSteep = Math.max(0, Math.min(1, (0.93 - norm.getY(i)) * 3.6));
+
+      if (bp.biome === 'ice-shelf' || bp.biome === 'ice-plateau') {
+        if (y < -15) {
+          c.set('#bfd8ee');
+        } else {
+          const elevGlow = Math.max(0, Math.min(1, y / 220));
+          c.setRGB(0.86 - slopeSteep * 0.1 + elevGlow * 0.08, 0.92 - slopeSteep * 0.06, 0.98);
+        }
+      } else {
+        const rockExposed =
+          slopeSteep > 0.34 ||
+          (bp.biome === 'nunatak-rock'
+            ? y > 70 && fbm2D(x * 0.0018, z * 0.0018) > 0.44
+            : y > -14 && y < 140 && fbm2D(x * 0.0024, z * 0.0024) > 0.46);
+        if (rockExposed) {
+          c.set('#374151');
+        } else if (y < -18) {
+          c.set('#cde2f4');
+        } else {
+          const valleyBlue = Math.max(0, Math.min(1, (-y + 10) / 80));
+          c.setRGB(0.90 - valleyBlue * 0.16, 0.94 - valleyBlue * 0.07, 0.99);
+        }
+      }
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
     const mat = this.trackMat(
       new THREE.MeshStandardMaterial({
         vertexColors: true,
         roughness: 0.88,
         metalness: 0.02,
+        flatShading: this.showTriangleMesh,
       })
     );
+    this.terrainSurfaceMats.push(mat);
+
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = false;
     this.worldGroup.add(mesh);
     this.terrainMeshes.push(mesh);
+
+    // Outer mountain & valley triangle wireframe overlay
+    const wireMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: this.infragreenMode ? 0x10b981 : 0x0284c7,
+        wireframe: true,
+        transparent: true,
+        opacity: this.infragreenMode ? 0.32 : 0.24,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    );
+    this.terrainWireMats.push(wireMat);
+
+    const wireMesh = new THREE.Mesh(geo, wireMat);
+    wireMesh.visible = this.showTriangleMesh;
+    this.worldGroup.add(wireMesh);
+    this.terrainWireMeshes.push(wireMesh);
   }
 
   private buildStructure(bp: WalkStationBlueprint, spec: WalkStructureSpec): void {
@@ -1341,6 +1470,15 @@ export class StationWalkSceneController {
     this.infragreenMode = enabled;
     this.continentsGroup.visible = enabled;
 
+    if (this.terrainWireMats[0]) {
+      this.terrainWireMats[0].color.setHex(enabled ? 0x34d399 : 0x38bdf8);
+      this.terrainWireMats[0].opacity = enabled ? 0.42 : 0.32;
+    }
+    if (this.terrainWireMats[1]) {
+      this.terrainWireMats[1].color.setHex(enabled ? 0x10b981 : 0x0284c7);
+      this.terrainWireMats[1].opacity = enabled ? 0.32 : 0.24;
+    }
+
     if (enabled) {
       this.skyMat.uniforms.topColor.value.set('#020c06');
       this.skyMat.uniforms.midColor.value.set('#072915');
@@ -1356,7 +1494,7 @@ export class StationWalkSceneController {
       this.skyMat.uniforms.topColor.value.set('#2563a6');
       this.skyMat.uniforms.midColor.value.set('#7db4e0');
       this.skyMat.uniforms.horizonColor.value.set('#d8e9f8');
-      this.scene.fog = new THREE.Fog(0xc9e0f5, 3400, 27500);
+      this.scene.fog = new THREE.Fog(0xc9e0f5, 4200, 29500);
       this.hemiLight.color.set('#d9ecff');
       this.hemiLight.groundColor.set('#7e94ab');
       this.hemiLight.intensity = 0.88;
@@ -1371,11 +1509,86 @@ export class StationWalkSceneController {
     this.emitTelemetry(true);
   }
 
+  public setShowTriangleMesh(show: boolean): void {
+    this.showTriangleMesh = show;
+    for (const wm of this.terrainWireMeshes) {
+      wm.visible = show;
+    }
+    for (const mat of this.terrainSurfaceMats) {
+      mat.flatShading = show;
+      mat.needsUpdate = true;
+    }
+    this.emitTelemetry(true);
+  }
+
+  public zoomBy(deltaM: number): void {
+    const next = Math.max(0, Math.min(2200, this.targetZoomPullbackM + deltaM));
+    if (this.targetZoomPullbackM < 8 && next >= 8 && this.targetPitchRad > -12 * DEG2RAD) {
+      this.targetPitchRad = -22 * DEG2RAD;
+    }
+    this.targetZoomPullbackM = next;
+    this.emitTelemetry(true);
+  }
+
+  public setWholeSiteOverview(): void {
+    this.walkTarget = null;
+    this.waypointMesh.visible = false;
+    this.targetPlayerX = 0;
+    this.targetPlayerZ = 0;
+    this.targetEyeHeightM = 18;
+    this.targetYawRad = 0.52;
+    this.targetPitchRad = -28 * DEG2RAD;
+    this.targetZoomPullbackM = 460;
+    this.emitTelemetry(true);
+  }
+
   public setEyePreset(preset: WalkEyePreset): void {
     this.eyePreset = preset;
     this.targetEyeHeightM = EYE_PRESET_HEIGHTS[preset];
-    // Automatically engage long-range Infragreen flight-glasses optics at 45m Site altitude!
-    this.applyInfragreenAtmosphere(preset === 'aerial-45m');
+    this.walkTarget = null;
+    this.waypointMesh.visible = false;
+
+    if (preset === 'walk-2m') {
+      this.targetPlayerX = null;
+      this.targetPlayerZ = null;
+      this.targetZoomPullbackM = 0;
+      if (this.targetPitchRad < -14 * DEG2RAD) {
+        this.targetPitchRad = 4 * DEG2RAD;
+      }
+      this.applyInfragreenAtmosphere(false);
+    } else if (preset === 'catwalk-6m') {
+      // Position at a nearby elevated vantage and look down directly onto the station!
+      const r = Math.hypot(this.playerX, this.playerZ);
+      let vx = this.playerX;
+      let vz = this.playerZ;
+      if (r < 42) {
+        const ang = r > 2 ? Math.atan2(this.playerX, this.playerZ) : -0.35;
+        vx = Math.sin(ang) * 56;
+        vz = Math.cos(ang) * 56;
+      }
+      this.targetPlayerX = vx;
+      this.targetPlayerZ = vz;
+      this.targetYawRad = Math.atan2(vx, vz);
+      this.targetPitchRad = -12 * DEG2RAD;
+      this.targetZoomPullbackM = 0;
+      this.applyInfragreenAtmosphere(false);
+    } else {
+      // 45m Site: step out to 98 m overlooking the whole station, aiming straight down onto complex & surrounding relief!
+      const r = Math.hypot(this.playerX, this.playerZ);
+      let vx = this.playerX;
+      let vz = this.playerZ;
+      if (r < 68 || r > 150) {
+        const ang = r > 2 ? Math.atan2(this.playerX, this.playerZ) : -0.42;
+        vx = Math.sin(ang) * 98;
+        vz = Math.cos(ang) * 98;
+      }
+      this.targetPlayerX = vx;
+      this.targetPlayerZ = vz;
+      this.targetYawRad = Math.atan2(vx, vz);
+      this.targetPitchRad = -24 * DEG2RAD;
+      this.targetZoomPullbackM = 0;
+      this.applyInfragreenAtmosphere(true);
+    }
     this.emitTelemetry(true);
   }
 
@@ -1387,12 +1600,16 @@ export class StationWalkSceneController {
   public jumpToStop(stop: WalkStopSpec): void {
     this.walkTarget = null;
     this.waypointMesh.visible = false;
+    this.targetPlayerX = null;
+    this.targetPlayerZ = null;
     this.playerX = stop.xM;
     this.playerZ = stop.zM;
     this.targetYawRad = -stop.lookYawDeg * DEG2RAD;
     this.yawRad = this.targetYawRad;
     this.targetPitchRad = stop.lookPitchDeg * DEG2RAD;
     this.pitchRad = this.targetPitchRad;
+    this.targetZoomPullbackM = 0;
+    this.zoomPullbackM = 0;
     this.emitTelemetry(true);
   }
 
@@ -1400,6 +1617,8 @@ export class StationWalkSceneController {
     const { xM, zM, yawDeg } = this.blueprint.startPos;
     this.walkTarget = null;
     this.waypointMesh.visible = false;
+    this.targetPlayerX = null;
+    this.targetPlayerZ = null;
     this.playerX = xM;
     this.playerZ = zM;
     this.targetYawRad = -yawDeg * DEG2RAD;
@@ -1409,6 +1628,8 @@ export class StationWalkSceneController {
     this.eyePreset = 'walk-2m';
     this.eyeHeightM = 2.0;
     this.targetEyeHeightM = 2.0;
+    this.zoomPullbackM = 0;
+    this.targetZoomPullbackM = 0;
     this.applyInfragreenAtmosphere(false);
     this.emitTelemetry(true);
   }
@@ -1419,11 +1640,12 @@ export class StationWalkSceneController {
   }
 
   private resolveCollisions(nx: number, nz: number): [number, number] {
-    let x = Math.max(-165, Math.min(165, nx));
-    let z = Math.max(-165, Math.min(165, nz));
+    const maxR = this.eyeHeightM > 12 || this.zoomPullbackM > 12 ? 380 : 340;
+    let x = Math.max(-maxR, Math.min(maxR, nx));
+    let z = Math.max(-maxR, Math.min(maxR, nz));
 
     // Only collide at ground/human elevation (< 10 m) so 45m Aerial flies freely above roofs
-    if (this.eyeHeightM > 12) return [x, z];
+    if (this.eyeHeightM > 12 || this.zoomPullbackM > 10) return [x, z];
 
     const playerRadius = 0.65;
     for (let i = 0; i < this.boxColliders.length; i++) {
@@ -1475,11 +1697,13 @@ export class StationWalkSceneController {
       return;
     }
 
-    // 2. Tap-to-walk on ground within 165 m pad
+    // 2. Tap-to-walk on ground within 360 m local hill/valley area
     const groundHits = this.raycaster.intersectObjects(this.terrainMeshes, false);
     if (groundHits.length > 0) {
       const pt = groundHits[0].point;
-      if (Math.hypot(pt.x, pt.z) <= 165) {
+      if (Math.hypot(pt.x, pt.z) <= 360) {
+        this.targetPlayerX = null;
+        this.targetPlayerZ = null;
         this.walkTarget = { xM: pt.x, zM: pt.z };
         this.waypointMesh.position.set(pt.x, pt.y + 0.05, pt.z);
         this.waypointMesh.visible = true;
@@ -1507,9 +1731,10 @@ export class StationWalkSceneController {
 
     const sensitivity = 0.0032;
     this.targetYawRad += dx * sensitivity;
+    const maxPitch = this.targetZoomPullbackM > 25 ? -4 * DEG2RAD : 78 * DEG2RAD;
     this.targetPitchRad = Math.max(
-      -72 * DEG2RAD,
-      Math.min(78 * DEG2RAD, this.targetPitchRad + dy * sensitivity)
+      -76 * DEG2RAD,
+      Math.min(maxPitch, this.targetPitchRad + dy * sensitivity)
     );
   };
 
@@ -1519,6 +1744,16 @@ export class StationWalkSceneController {
     if (this.totalDragDist < 6) {
       this.handleCanvasClick(e.clientX, e.clientY);
     }
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    const dir = Math.sign(e.deltaY);
+    if (dir === 0) return;
+    const step = dir > 0
+      ? Math.max(16, this.targetZoomPullbackM * 0.24)
+      : -Math.max(16, this.targetZoomPullbackM * 0.22);
+    this.zoomBy(step);
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -1555,6 +1790,7 @@ export class StationWalkSceneController {
   private bindEvents(): void {
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('keydown', this.onKeyDown);
@@ -1590,17 +1826,19 @@ export class StationWalkSceneController {
       };
     }
 
-      this.callbacks.onTelemetry({
+    this.callbacks.onTelemetry({
       stationId: this.blueprint.id,
       xM: this.playerX,
       zM: this.playerZ,
       groundElevM: this.blueprint.baseElevationM + groundLocal,
-      eyeHeightM: this.eyeHeightM,
+      eyeHeightM: this.camera.position.y - groundLocal,
       compassDeg,
       pitchDeg: this.pitchRad * RAD2DEG,
       autoWalkActive: this.walkTarget !== null,
       underDeck: this.isUnderNeumayerDeck(),
       infragreenActive: this.infragreenMode,
+      triangleMeshActive: this.showTriangleMesh,
+      zoomPullbackM: Math.round(this.zoomPullbackM),
       selectedLandmark: selected,
     });
   }
@@ -1644,7 +1882,7 @@ export class StationWalkSceneController {
       compassDeg,
       pitchDeg: this.pitchRad * RAD2DEG,
       fovDeg: this.camera.fov,
-      eyeHeightM: this.eyeHeightM,
+      eyeHeightM: this.camera.position.y - groundLocal,
       groundElevM: this.blueprint.baseElevationM + groundLocal,
       infragreenActive: this.infragreenMode,
       continents,
@@ -1652,12 +1890,13 @@ export class StationWalkSceneController {
   }
 
   private step(dt: number, elapsedSec: number): void {
-    // Smooth eye height transitions (2m <-> 6m <-> 45m)
+    // Smooth eye height & zoom transitions (2m <-> 6m <-> 45m <-> Zoom Out 2,200 m)
     const eyeLerp = Math.min(1, dt * 6);
     this.eyeHeightM += (this.targetEyeHeightM - this.eyeHeightM) * eyeLerp;
+    this.zoomPullbackM += (this.targetZoomPullbackM - this.zoomPullbackM) * Math.min(1, dt * 8);
 
     // Smooth look damping
-    const lookLerp = Math.min(1, dt * 16);
+    const lookLerp = Math.min(1, dt * 14);
     this.yawRad += (this.targetYawRad - this.yawRad) * lookLerp;
     this.pitchRad += (this.targetPitchRad - this.pitchRad) * lookLerp;
 
@@ -1670,10 +1909,12 @@ export class StationWalkSceneController {
     if (this.keys.has('a') || this.keys.has('arrowleft')) strafe -= 1;
 
     const isJog = this.keys.has('shift');
-    const baseSpeed = this.eyeHeightM > 15 ? 18 : isJog ? 6.2 : 2.6;
+    const baseSpeed = this.zoomPullbackM > 30 ? Math.max(22, this.zoomPullbackM * 0.25) : this.eyeHeightM > 15 ? 18 : isJog ? 6.2 : 2.6;
 
     if (fwd !== 0 || strafe !== 0) {
       this.walkTarget = null;
+      this.targetPlayerX = null;
+      this.targetPlayerZ = null;
       this.waypointMesh.visible = false;
       const len = Math.hypot(fwd, strafe);
       const nf = fwd / len;
@@ -1686,6 +1927,8 @@ export class StationWalkSceneController {
       this.playerX = rx;
       this.playerZ = rz;
     } else if (this.walkTarget) {
+      this.targetPlayerX = null;
+      this.targetPlayerZ = null;
       const dx = this.walkTarget.xM - this.playerX;
       const dz = this.walkTarget.zM - this.playerZ;
       const dist = Math.hypot(dx, dz);
@@ -1698,7 +1941,6 @@ export class StationWalkSceneController {
           this.playerX + (dx / dist) * stepDist,
           this.playerZ + (dz / dist) * stepDist
         );
-        // Stop auto-walk if blocked against a wall
         if (Math.hypot(rx - this.playerX, rz - this.playerZ) < stepDist * 0.15) {
           this.walkTarget = null;
           this.waypointMesh.visible = false;
@@ -1707,11 +1949,34 @@ export class StationWalkSceneController {
           this.playerZ = rz;
         }
       }
+    } else if (this.targetPlayerX !== null && this.targetPlayerZ !== null) {
+      const k = Math.min(1, dt * 6);
+      this.playerX += (this.targetPlayerX - this.playerX) * k;
+      this.playerZ += (this.targetPlayerZ - this.playerZ) * k;
+      if (Math.hypot(this.targetPlayerX - this.playerX, this.targetPlayerZ - this.playerZ) < 0.1) {
+        this.playerX = this.targetPlayerX;
+        this.playerZ = this.targetPlayerZ;
+        this.targetPlayerX = null;
+        this.targetPlayerZ = null;
+      }
     }
 
-    // Update camera at true ground height + human eyeHeightM
+    // Update camera at true ground height + eyeHeightM + optional zoomed aerial orbit pullback
     const groundY = terrainHeightAt(this.blueprint, this.playerX, this.playerZ);
-    this.camera.position.set(this.playerX, groundY + this.eyeHeightM, this.playerZ);
+    const focusY = groundY + this.eyeHeightM;
+    if (this.zoomPullbackM > 0.08) {
+      const cosP = Math.cos(this.pitchRad);
+      const fwdX = -Math.sin(this.yawRad) * cosP;
+      const fwdY = Math.sin(this.pitchRad);
+      const fwdZ = -Math.cos(this.yawRad) * cosP;
+      const camX = this.playerX - fwdX * this.zoomPullbackM;
+      const camZ = this.playerZ - fwdZ * this.zoomPullbackM;
+      const camGround = terrainHeightAt(this.blueprint, camX, camZ);
+      const camY = Math.max(focusY - fwdY * this.zoomPullbackM, camGround + 4.0);
+      this.camera.position.set(camX, camY, camZ);
+    } else {
+      this.camera.position.set(this.playerX, focusY, this.playerZ);
+    }
     this.camera.rotation.y = this.yawRad;
     this.camera.rotation.x = this.pitchRad;
     this.camera.rotation.z = 0;
@@ -1756,6 +2021,7 @@ export class StationWalkSceneController {
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onPointerDown);
+    dom.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('keydown', this.onKeyDown);
