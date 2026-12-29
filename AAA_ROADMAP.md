@@ -8,10 +8,10 @@
 5. Always end a turn by co-executing `compile_applet` and `lint_applet`, updating task statuses below (`[DONE]` / `[NEXT]`), and refreshing `Last Checkpoint`.
 
 ## Last Checkpoint
-- **Date**: 2026-12-28
-- **Last Completed**: Calibrated mouse wheel zoom inertia for buttery smooth, precise zoom control without jumping too fast. Verified 3D hill descents and station pin labels across Terra Nova Bay cluster (Jang Bogo, Zucchelli, Qinling).
+- **Date**: 2026-12-29
+- **Last Completed**: Added Alpine Ski **Easy / Normal** difficulty modes (defaulting to Easy) with gentler speed/steering, glowing 3D emerald optimal-trajectory lane ribbon, and live obstacle/quest warnings. Added a mid-slope **Ice Anomaly Portal** (`u = 0.62`) that warps players directly into **Qinling Station (China · near McMurdo)**, **Neumayer III (Live Cam · Germany)**, or **McMurdo Station (Live Cam · USA)**. Redesigned **Ski & Fly Hub (`AlpineHubModal.tsx`)** to be **map-first** with floating **Play / Easy / Normal / Ski / Fly / Chain Route** controls on the Antarctica map, numbered multi-stop route chaining for continuous station-to-station runs, and details/quest briefing below the map.
 - **Next Task**: **Task 4.2** — Render live discovered-station markers, completed Alpine Track badges, and glowing connecting corridors directly on the full Antarctica continent view in `stationWalkScene.ts`.
-- **Build Status**: Verified cleanly with co-executed `compile_applet` + `lint_applet` (zero errors).
+- **Build Status**: Verified cleanly with co-executed `compile_applet` + `lint_applet`.
 
 ---
 

@@ -3,12 +3,15 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { AlpineBiome, AlpineTrackSpec } from '../data/alpineTracks';
 import type {
   AlpineCamMode,
+  AlpineDifficultyMode,
   AlpineMotionState,
   AlpineStartMode,
   AlpineTelemetry,
   StationWeather,
+  WalkStationId,
 } from '../types';
 import { AlpineAudioEngine } from '../utils/alpineAudio';
+import { isSoftwareWebGL } from '../utils/webglInfo';
 import {
   buildSculptedExplorerRig,
   type SculptedExplorerRig,
@@ -18,6 +21,8 @@ import { buildSnowcatModel, buildTwinOtterModel, type SnowcatRig, type TwinOtter
 export interface AlpineRunCallbacks {
   onTelemetry: (telemetry: AlpineTelemetry) => void;
   onContextLost?: () => void;
+  onEnterBermuda?: () => void;
+  onAnomalyWarp?: (stationId: WalkStationId, stationLabel: string) => void;
 }
 
 export interface AlpineInputState {
@@ -108,6 +113,90 @@ interface EasterEggEntry {
   group: THREE.Group;
   beacon: THREE.Mesh;
 }
+
+interface ExpeditionTaskEntry {
+  id: string;
+  kind: 'rescue' | 'help' | 'gold';
+  label: string;
+  storyText: string;
+  x: number;
+  y: number;
+  z: number;
+  completed: boolean;
+  group: THREE.Group;
+  beacon: THREE.Mesh;
+  beaconMat: THREE.MeshBasicMaterial;
+  heroObj: THREE.Object3D;
+}
+
+interface FlyingPenguinEntry {
+  root: THREE.Group;
+  leftFlipper: THREE.Object3D;
+  rightFlipper: THREE.Object3D;
+  flame: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
+  startX: number;
+  startZ: number;
+  side: number;
+  vx: number;
+  vz: number;
+  active: boolean;
+  hitPlayer: boolean;
+  phase: number;
+  triggerDistZ: number;
+}
+
+interface SurpriseTrapEntry {
+  kind: 'banana-ice' | 'geyser';
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  triggered: boolean;
+  group: THREE.Group;
+  accentObj: THREE.Object3D;
+}
+
+const FUNNY_CREVASSE_CALLOUTS = [
+  'OOPS! BELUGAS BOUNCED YOU RIGHT BACK!',
+  'PENGUIN TRAMPOLINE ACTIVATED! BOING!',
+  'YETI SAID "NOPE, NOT TODAY!" & TOSSED YOU OUT',
+  'SEAL TEAM 6 WINCHED YOU TO SAFETY!',
+  'SECRET ICE SLIDE — 0/10 DO NOT RECOMMEND!',
+];
+
+const FLYING_PENGUIN_FACTS: Array<{ title: string; detail: string }> = [
+  {
+    title: 'Mid-Air Jet-Penguin Strike!',
+    detail:
+      'Turns out the South Pole Space Program gave an Adélie a leaf blower and zero traffic rules. NOOT NOOT — you just got shoulder-checked in mid-air!',
+  },
+  {
+    title: 'Unlicensed Polar Air Traffic!',
+    detail:
+      'Scientists insist penguins cannot fly. This penguin clearly did not read the peer-reviewed paper before dive-bombing your goggles.',
+  },
+  {
+    title: 'Feather Turbulence Warning!',
+    detail:
+      'Airspace at 12 m AGL is officially shared with flying penguins carrying questionable propulsion rigs. Watch your helmet!',
+  },
+];
+
+const TRAP_FACTS: Record<'banana-ice' | 'geyser', { title: string; detail: string }> = {
+  'banana-ice': {
+    title: 'Banana-Ice Mega Spin!',
+    detail:
+      'Who dropped a bright yellow peel on a sub-zero glacier?! Enjoy your complimentary 360-degree freestyle disco twirl!',
+  },
+  geyser: {
+    title: 'Sneeze Snow Geyser!',
+    detail:
+      'ACHOO! A pocket of super-compressed drift air just launched you straight toward the stratosphere. Nice hang time!',
+  },
+};
 
 const CREVASSE_FACTS: Array<{ title: string; detail: string }> = [
   {
@@ -379,9 +468,34 @@ export class AlpineRunSceneController {
   private readonly rings: RingEntry[] = [];
   private readonly crevasses: CrevasseTrapSpec[] = [];
   private readonly roguePenguins: RoguePenguinEntry[] = [];
+  private readonly flyingPenguins: FlyingPenguinEntry[] = [];
+  private readonly surpriseTraps: SurpriseTrapEntry[] = [];
   private readonly easterEggs: EasterEggEntry[] = [];
+  private readonly missionTasks: ExpeditionTaskEntry[] = [];
   private readonly wildlifeGroups: WildlifeGroupEntry[] = [];
   private readonly petrels: PetrelEntry[] = [];
+  private spinChaosTimer = 0;
+  private penguinStrikeSpinTimer = 0;
+  private vortexCenter = new THREE.Vector3();
+  private readonly vortexRadius = 11.5;
+  private vortexGroup: THREE.Group | null = null;
+  private vortexRings: THREE.Mesh[] = [];
+  private vortexTunnelGroup: THREE.Group | null = null;
+  private vortexSpeedLines: THREE.LineSegments | null = null;
+  private vortexFallTimer = 0;
+  private readonly vortexFallDuration = 3.0;
+  private bermudaDispatched = false;
+  private difficultyMode: AlpineDifficultyMode = 'easy';
+  private guideRibbonGroup: THREE.Group | null = null;
+  private anomalyGroup: THREE.Group | null = null;
+  private anomalyRing: THREE.Mesh | null = null;
+  private anomalyCenter = new THREE.Vector3();
+  private anomalyTarget: { stationId: WalkStationId; label: string } = {
+    stationId: 'qinling',
+    label: 'Qinling Station (China · Ross Sea)',
+  };
+  private anomalyTriggered = false;
+  private hazardWarning: string | null = null;
   private snowcat: SnowcatRig | null = null;
   private snowcatZ = 0;
   private twinOtter: TwinOtterRig | null = null;
@@ -444,19 +558,7 @@ export class AlpineRunSceneController {
     this.callbacks = callbacks;
     this.phaseOffset = (track.chapter * 1.37) % (Math.PI * 2);
 
-    // Detect software GL
-    let isSoft = false;
-    try {
-      const probe = document.createElement('canvas');
-      const pgl = probe.getContext('webgl2') || probe.getContext('webgl');
-      if (pgl) {
-        const dbg = pgl.getExtension('WEBGL_debug_renderer_info');
-        const rend = dbg ? String(pgl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
-        isSoft = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rend);
-      }
-    } catch {
-      isSoft = false;
-    }
+    const isSoft = isSoftwareWebGL();
     this.isSoftwareGl = isSoft;
 
     const w = Math.max(1, container.clientWidth);
@@ -528,7 +630,13 @@ export class AlpineRunSceneController {
     this.buildWingsuitRings();
     this.buildSidelineWildlife();
     this.buildRogueAttackingPenguins();
+    this.buildFlyingJetPenguins();
+    this.buildSurpriseTraps();
+    this.buildGuideRibbon();
+    this.buildIceAnomalyPortal();
+    this.buildVortexPortal();
     this.buildAntarcticEasterEggs();
+    this.buildExpeditionTasks();
     this.buildPatrolSnowcat();
     this.buildLaunchRampIfWingsuit();
 
@@ -682,6 +790,19 @@ export class AlpineRunSceneController {
     this.input[key] = val;
   }
 
+  public setDifficultyMode(mode: AlpineDifficultyMode): void {
+    this.difficultyMode = mode;
+    if (this.guideRibbonGroup) {
+      this.guideRibbonGroup.visible = mode === 'easy';
+    }
+    this.triggerCallout(
+      mode === 'easy'
+        ? 'EASY MODE: GUIDE LANE & QUEST RADAR ON'
+        : 'NORMAL MODE: FULL MANUAL SPEED!',
+      1.8
+    );
+  }
+
   public cycleCameraMode(): AlpineCamMode {
     const order: AlpineCamMode[] = ['chase', 'visor', 'cinematic'];
     const idx = order.indexOf(this.camMode);
@@ -697,18 +818,70 @@ export class AlpineRunSceneController {
     return this.camMode;
   }
 
+  public sideJump(dir: -1 | 1): void {
+    if (this.motionState === 'finished') return;
+    this.audio.ensureStarted();
+    if (this.jumpCooldown > 0) return;
+
+    const fwdX = Math.sin(this.yaw);
+    const fwdZ = Math.cos(this.yaw);
+    // Screen-left relative to heading (since camera looks along +Z, left = +X)
+    const leftX = Math.cos(this.yaw);
+    const leftZ = -Math.sin(this.yaw);
+    const steerSign = -dir; // dir=-1 (left) -> +1; dir=1 (right) -> -1
+    const hopSpeed = 12.2;
+    const baseFwdSpd = Math.max(this.speedMs, 18);
+
+    this.vel.set(
+      fwdX * baseFwdSpd + leftX * steerSign * hopSpeed,
+      this.motionState === 'wingsuit' ? Math.max(this.vel.y, -2.5) : 9.8,
+      fwdZ * baseFwdSpd + leftZ * steerSign * hopSpeed
+    );
+    this.pos.y += 0.38;
+    this.roll = steerSign * 0.65;
+    if (this.motionState === 'skiing') {
+      this.motionState = 'airborne';
+    }
+    this.jumpCooldown = 0.38;
+    this.spawnSnowBurst(this.pos, 18, 6.2);
+    this.triggerCallout(dir < 0 ? 'SIDE HOP LEFT!' : 'SIDE HOP RIGHT!', 0.85);
+  }
+
   public toggleWingsuitOrJump(): void {
     if (this.motionState === 'finished') return;
     this.audio.ensureStarted();
 
     if (this.motionState === 'skiing') {
       if (this.jumpCooldown <= 0) {
-        this.vel.y = Math.max(this.vel.y + 9.2, 10.5);
-        this.pos.y += 0.35;
+        const steerInput = clamp(
+          (this.input.right ? -1 : 0) + (this.input.left ? 1 : 0) + -this.input.steerAnalog,
+          -1,
+          1
+        );
+        const fwdX = Math.sin(this.yaw);
+        const fwdZ = Math.cos(this.yaw);
+        // Perpendicular left/right relative to ski heading
+        const leftX = Math.cos(this.yaw);
+        const leftZ = -Math.sin(this.yaw);
+        const latHop = steerInput * 11.8;
+        const baseSpd = Math.max(this.speedMs, 20);
+        this.vel.set(
+          fwdX * baseSpd + leftX * latHop,
+          11.2,
+          fwdZ * baseSpd + leftZ * latHop
+        );
+        this.pos.y += 0.42;
         this.motionState = 'airborne';
-        this.jumpCooldown = 0.45;
-        this.spawnSnowBurst(this.pos, 18, 5.5);
-        this.triggerCallout('AIRBORNE! PRESS SPACE/F FOR WINGSUIT', 1.4);
+        this.jumpCooldown = 0.4;
+        this.spawnSnowBurst(this.pos, 20, 6.0);
+        this.triggerCallout(
+          Math.abs(steerInput) > 0.25
+            ? steerInput > 0
+              ? 'SIDE JUMP LEFT! SPACE: WINGSUIT'
+              : 'SIDE JUMP RIGHT! SPACE: WINGSUIT'
+            : 'AIRBORNE! PRESS SPACE/F FOR WINGSUIT',
+          1.25
+        );
       }
       return;
     }
@@ -745,7 +918,7 @@ export class AlpineRunSceneController {
       this.audio.playWingsuitOpen();
     } else {
       this.pos.set(sx, groundY, startZ);
-      this.speedMs = 26;
+      this.speedMs = 20;
       this.yaw = Math.atan2(this.centerX(startZ + 25) - sx, 25);
       this.vel.set(Math.sin(this.yaw) * this.speedMs, -2.0, Math.cos(this.yaw) * this.speedMs);
       this.wingsuitOpen = 0;
@@ -792,9 +965,42 @@ export class AlpineRunSceneController {
       rp.hitPlayer = false;
       rp.dodged = false;
     }
+    for (const fp of this.flyingPenguins) {
+      fp.x = fp.startX;
+      fp.z = fp.startZ;
+      fp.y = this.terrainHeightAt(fp.startX, fp.startZ) + 6.5;
+      fp.active = false;
+      fp.hitPlayer = false;
+      fp.root.visible = true;
+      fp.root.position.set(fp.x, fp.y, fp.z);
+    }
+    for (const tr of this.surpriseTraps) {
+      tr.triggered = false;
+    }
+    this.spinChaosTimer = 0;
+    this.penguinStrikeSpinTimer = 0;
+    this.vortexFallTimer = 0;
+    this.bermudaDispatched = false;
+    this.anomalyTriggered = false;
+    this.hazardWarning = null;
+    if (this.vortexTunnelGroup) {
+      this.vortexTunnelGroup.visible = false;
+    }
+    if (this.guideRibbonGroup) {
+      this.guideRibbonGroup.visible = this.difficultyMode === 'easy';
+    }
     for (const egg of this.easterEggs) {
       egg.collected = false;
       egg.beacon.visible = true;
+    }
+    for (const t of this.missionTasks) {
+      t.completed = false;
+      t.beacon.visible = true;
+      t.beaconMat.color.setHex(
+        t.kind === 'rescue' ? 0xf43f5e : t.kind === 'help' ? 0x38bdf8 : 0xfacc15
+      );
+      t.beaconMat.opacity = 0.36;
+      t.heroObj.visible = true;
     }
     for (const w of this.wildlifeGroups) {
       w.announced = false;
@@ -1907,6 +2113,188 @@ export class AlpineRunSceneController {
     }
   }
 
+  private buildExpeditionTasks(): void {
+    const L = this.track.lengthM;
+    const halfW = this.track.canyonWidthM * 0.42;
+
+    const beaconGeo = new THREE.CylinderGeometry(0.45, 2.1, 28, 12, 1, true);
+    const bodyGeo = new THREE.CylinderGeometry(0.42, 0.55, 1.5, 8);
+    const headGeo = new THREE.SphereGeometry(0.32, 10, 8);
+    const armGeo = new THREE.BoxGeometry(0.22, 0.9, 0.22);
+    const crateGeo = new THREE.BoxGeometry(1.7, 1.15, 1.3);
+    const dishGeo = new THREE.CylinderGeometry(0.1, 0.75, 0.65, 10);
+    const goldGeo = new THREE.OctahedronGeometry(1.15, 0);
+    const goldPedGeo = new THREE.CylinderGeometry(1.1, 1.45, 0.55, 8);
+    this.disposables.push(beaconGeo, bodyGeo, headGeo, armGeo, crateGeo, dishGeo, goldGeo, goldPedGeo);
+
+    const taskSpecs: Array<{
+      id: string;
+      kind: 'rescue' | 'help' | 'gold';
+      u: number;
+      sideFrac: number;
+      label: string;
+      storyText: string;
+    }> = [
+      {
+        id: 'gold-1',
+        kind: 'gold',
+        u: 0.14,
+        sideFrac: -0.62,
+        label: 'Grab Gold Cache #1',
+        storyText: 'You recovered rare Antarctic gold-veined quartz left by a 1920s geological survey party!',
+      },
+      {
+        id: 'rescue-1',
+        kind: 'rescue',
+        u: 0.34,
+        sideFrac: 0.46,
+        label: 'Rescue Stranded Climber',
+        storyText: 'Climber safe! You threw down an emergency flare and guided Dr. Lind back onto the evac route to base.',
+      },
+      {
+        id: 'gold-2',
+        kind: 'gold',
+        u: 0.50,
+        sideFrac: 0.66,
+        label: 'Grab Gold Cache #2',
+        storyText: 'Glittering alluvial ore recovered from a wind-scoured blue ice ridge!',
+      },
+      {
+        id: 'help-1',
+        kind: 'help',
+        u: 0.67,
+        sideFrac: -0.48,
+        label: 'Fix Storm Weather Relay',
+        storyText: 'Relay restored! Scientists at the station can now track the incoming katabatic storm front.',
+      },
+      {
+        id: 'gold-3',
+        kind: 'gold',
+        u: 0.84,
+        sideFrac: -0.6,
+        label: 'Grab Gold Cache #3',
+        storyText: 'Final gold specimen secured! Bring the expedition haul across the base finish line.',
+      },
+    ];
+
+    for (const sp of taskSpecs) {
+      const z = sp.u * L;
+      const x = this.centerX(z) + sp.sideFrac * halfW;
+      const y = this.terrainHeightAt(x, z);
+
+      const group = new THREE.Group();
+      group.position.set(x, y, z);
+
+      const colorHex = sp.kind === 'rescue' ? 0xf43f5e : sp.kind === 'help' ? 0x38bdf8 : 0xfacc15;
+      const beaconMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.36,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      this.disposables.push(beaconMat);
+
+      const beacon = new THREE.Mesh(beaconGeo, beaconMat);
+      beacon.position.y = 14;
+      group.add(beacon);
+
+      let heroObj: THREE.Object3D;
+
+      if (sp.kind === 'rescue') {
+        // Composite stranded climber waving for help in bright rescue parka
+        const climber = new THREE.Group();
+        const parkaMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.72 });
+        const skinMat = new THREE.MeshStandardMaterial({ color: 0xfed7aa, roughness: 0.65 });
+        const flareMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
+        this.disposables.push(parkaMat, skinMat, flareMat);
+
+        const body = new THREE.Mesh(bodyGeo, parkaMat);
+        body.position.y = 0.78;
+        climber.add(body);
+
+        const head = new THREE.Mesh(headGeo, skinMat);
+        head.position.y = 1.78;
+        climber.add(head);
+
+        const leftArm = new THREE.Mesh(armGeo, parkaMat);
+        leftArm.position.set(-0.58, 1.55, 0);
+        leftArm.rotation.z = 0.65;
+        climber.add(leftArm);
+
+        const rightArm = new THREE.Mesh(armGeo, parkaMat);
+        rightArm.position.set(0.58, 1.55, 0);
+        rightArm.rotation.z = -0.65;
+        climber.add(rightArm);
+
+        const flareTip = new THREE.Mesh(headGeo, flareMat);
+        flareTip.scale.setScalar(0.5);
+        flareTip.position.set(0.75, 2.1, 0);
+        climber.add(flareTip);
+
+        group.add(climber);
+        heroObj = climber;
+      } else if (sp.kind === 'help') {
+        // Composite researcher's damaged weather station relay crate + dish
+        const relay = new THREE.Group();
+        const crateMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45, metalness: 0.35 });
+        const metalMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3, metalness: 0.78 });
+        this.disposables.push(crateMat, metalMat);
+
+        const crate = new THREE.Mesh(crateGeo, crateMat);
+        crate.position.y = 0.6;
+        relay.add(crate);
+
+        const dish = new THREE.Mesh(dishGeo, metalMat);
+        dish.position.set(0, 1.75, 0);
+        dish.rotation.x = 0.45;
+        relay.add(dish);
+
+        group.add(relay);
+        heroObj = relay;
+      } else {
+        // Composite Antarctic gold crystal cluster on dark rock plinth
+        const goldGrp = new THREE.Group();
+        const pedMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85, metalness: 0.25 });
+        const goldMat = new THREE.MeshStandardMaterial({
+          color: 0xfacc15,
+          emissive: 0xca8a04,
+          emissiveIntensity: 0.75,
+          roughness: 0.2,
+          metalness: 0.92,
+        });
+        this.disposables.push(pedMat, goldMat);
+
+        const ped = new THREE.Mesh(goldPedGeo, pedMat);
+        ped.position.y = 0.28;
+        goldGrp.add(ped);
+
+        const gem = new THREE.Mesh(goldGeo, goldMat);
+        gem.position.y = 1.95;
+        goldGrp.add(gem);
+
+        group.add(goldGrp);
+        heroObj = goldGrp;
+      }
+
+      this.scene.add(group);
+      this.missionTasks.push({
+        id: sp.id,
+        kind: sp.kind,
+        label: sp.label,
+        storyText: sp.storyText,
+        x,
+        y,
+        z,
+        completed: false,
+        group,
+        beacon,
+        beaconMat,
+        heroObj,
+      });
+    }
+  }
+
   private buildPatrolSnowcat(): void {
     const rig = buildSnowcatModel();
     rig.root.scale.setScalar(14.5);
@@ -1916,6 +2304,479 @@ export class AlpineRunSceneController {
     rig.root.position.set(x, y, this.snowcatZ);
     this.scene.add(rig.root);
     this.snowcat = rig;
+  }
+
+  private buildFlyingJetPenguins(): void {
+    const { bodyGeo, bellyGeo, beakGeo, flipperGeo, crestGeo } = this.createSculptedPenguinMeshes();
+    const blackMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45 });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
+    const angryMat = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.4 });
+    const packMat = new THREE.MeshStandardMaterial({ color: 0xef4444, metalness: 0.4, roughness: 0.35 });
+    const flameMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.9 });
+    const packGeo = new THREE.CylinderGeometry(0.16, 0.19, 0.48, 8);
+    const flameGeo = new THREE.ConeGeometry(0.15, 0.75, 8);
+    this.disposables.push(blackMat, whiteMat, angryMat, packMat, flameMat, packGeo, flameGeo);
+
+    const L = this.track.lengthM;
+    const halfW = this.track.canyonWidthM * 0.5;
+    const uList = [0.24, 0.49, 0.72];
+
+    uList.forEach((u, idx) => {
+      const z = u * L;
+      const side = idx % 2 === 0 ? 1 : -1; // starts off to one side and swoops right across
+      const x = this.centerX(z) + side * (halfW * 0.92);
+      const y = this.terrainHeightAt(x, z) + 6.5;
+
+      const root = new THREE.Group();
+      root.position.set(x, y, z);
+      root.scale.setScalar(2.1);
+
+      root.add(new THREE.Mesh(bodyGeo, blackMat));
+      const belly = new THREE.Mesh(bellyGeo, whiteMat);
+      belly.position.set(0, 0.02, 0.055);
+      root.add(belly);
+
+      const crest = new THREE.Mesh(crestGeo, angryMat);
+      crest.position.set(0, 0.64, 0.04);
+      root.add(crest);
+
+      const beak = new THREE.Mesh(beakGeo, angryMat);
+      beak.rotation.x = Math.PI * 0.5;
+      beak.position.set(0, 0.72, 0.17);
+      root.add(beak);
+
+      const leftFlipper = new THREE.Mesh(flipperGeo, blackMat);
+      leftFlipper.position.set(-0.22, 0.48, 0);
+      root.add(leftFlipper);
+
+      const rightFlipper = new THREE.Mesh(flipperGeo, blackMat);
+      rightFlipper.position.set(0.22, 0.48, 0);
+      rightFlipper.scale.x = -1;
+      root.add(rightFlipper);
+
+      // Comedic mini jetpack strapped on its back
+      const jetpack = new THREE.Mesh(packGeo, packMat);
+      jetpack.position.set(0, 0.36, -0.22);
+      root.add(jetpack);
+
+      const flame = new THREE.Mesh(flameGeo, flameMat);
+      flame.rotation.x = Math.PI;
+      flame.position.set(0, -0.18, -0.22);
+      root.add(flame);
+
+      this.scene.add(root);
+      this.flyingPenguins.push({
+        root,
+        leftFlipper,
+        rightFlipper,
+        flame,
+        x,
+        y,
+        z,
+        startX: x,
+        startZ: z,
+        side,
+        vx: -side * 16.5,
+        vz: -2.0,
+        active: false,
+        hitPlayer: false,
+        phase: idx * 2.1,
+        triggerDistZ: 72,
+      });
+    });
+  }
+
+  private buildSurpriseTraps(): void {
+    const L = this.track.lengthM;
+    const halfW = this.track.canyonWidthM * 0.5;
+
+    const specs: Array<{ u: number; offsetFrac: number; kind: 'banana-ice' | 'geyser' }> = [
+      { u: 0.19, offsetFrac: 0.34, kind: 'banana-ice' },
+      { u: 0.34, offsetFrac: -0.38, kind: 'geyser' },
+      { u: 0.58, offsetFrac: -0.32, kind: 'banana-ice' },
+      { u: 0.79, offsetFrac: 0.35, kind: 'geyser' },
+    ];
+
+    const iceDiscGeo = new THREE.CylinderGeometry(4.6, 5.1, 0.22, 20);
+    const bananaGeo = new THREE.TorusGeometry(0.95, 0.24, 8, 16, Math.PI * 1.1);
+    const geyserBaseGeo = new THREE.CylinderGeometry(3.4, 4.4, 0.45, 18);
+    const geyserColGeo = new THREE.CylinderGeometry(0.65, 2.2, 6.5, 12, 1, true);
+
+    const bananaIceMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xca8a04,
+      emissiveIntensity: 0.55,
+      roughness: 0.12,
+      metalness: 0.25,
+    });
+    const bananaMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xeab308,
+      emissiveIntensity: 0.45,
+      roughness: 0.35,
+    });
+    const geyserRingMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.65,
+      roughness: 0.25,
+    });
+    const geyserColMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.36,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.disposables.push(
+      iceDiscGeo,
+      bananaGeo,
+      geyserBaseGeo,
+      geyserColGeo,
+      bananaIceMat,
+      bananaMat,
+      geyserRingMat,
+      geyserColMat
+    );
+
+    for (const sp of specs) {
+      const z = sp.u * L;
+      const x = this.centerX(z) + sp.offsetFrac * halfW;
+      const y = this.terrainHeightAt(x, z);
+      const group = new THREE.Group();
+      group.position.set(x, y + 0.08, z);
+
+      let accentObj: THREE.Object3D;
+      if (sp.kind === 'banana-ice') {
+        const disc = new THREE.Mesh(iceDiscGeo, bananaIceMat);
+        group.add(disc);
+        const peel = new THREE.Mesh(bananaGeo, bananaMat);
+        peel.position.set(0, 1.35, 0);
+        peel.rotation.set(0.4, 0, Math.PI * 0.45);
+        group.add(peel);
+        accentObj = peel;
+      } else {
+        const ring = new THREE.Mesh(geyserBaseGeo, geyserRingMat);
+        group.add(ring);
+        const col = new THREE.Mesh(geyserColGeo, geyserColMat);
+        col.position.y = 3.25;
+        group.add(col);
+        accentObj = col;
+      }
+
+      this.scene.add(group);
+      this.surpriseTraps.push({
+        kind: sp.kind,
+        x,
+        y,
+        z,
+        radius: 5.0,
+        triggered: false,
+        group,
+        accentObj,
+      });
+    }
+  }
+
+  private idealLaneXAt(z: number): number {
+    let x = this.centerX(z);
+    for (let i = 0; i < this.crevasses.length; i++) {
+      const c = this.crevasses[i];
+      const dz = Math.abs(z - c.z);
+      if (dz < 36) {
+        // Gently curve the optimal Easy-mode trajectory ribbon around the crevasse mouth
+        const avoidWeight = Math.cos((dz / 36) * Math.PI * 0.5);
+        const dodgeDir = c.offsetX >= 0 ? -1 : 1;
+        x += dodgeDir * 10.5 * avoidWeight * avoidWeight;
+      }
+    }
+    return x;
+  }
+
+  private buildGuideRibbon(): void {
+    const grp = new THREE.Group();
+    const zStart = 20;
+    const zEnd = this.track.lengthM - 28;
+    const segs = 120;
+    const halfW = 1.65;
+    const positions = new Float32Array((segs + 1) * 2 * 3);
+    const indices: number[] = [];
+
+    for (let i = 0; i <= segs; i++) {
+      const z = zStart + (i / segs) * (zEnd - zStart);
+      const lx = this.idealLaneXAt(z);
+      const ly = this.terrainHeightAt(lx, z) + 0.16;
+      const v0 = i * 2;
+      positions[v0 * 3 + 0] = lx - halfW;
+      positions[v0 * 3 + 1] = ly;
+      positions[v0 * 3 + 2] = z;
+      positions[(v0 + 1) * 3 + 0] = lx + halfW;
+      positions[(v0 + 1) * 3 + 1] = ly;
+      positions[(v0 + 1) * 3 + 2] = z;
+      if (i < segs) {
+        const a = v0;
+        const b = v0 + 1;
+        const c = v0 + 2;
+        const d = v0 + 3;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ribbon = new THREE.Mesh(geo, mat);
+    grp.add(ribbon);
+    this.disposables.push(geo, mat);
+
+    // Bright guiding chevron diamonds every 85 m along the ideal lane
+    const markerGeo = new THREE.OctahedronGeometry(0.65, 0);
+    const markerMat = new THREE.MeshBasicMaterial({
+      color: 0x6ee7b7,
+      transparent: true,
+      opacity: 0.72,
+    });
+    this.disposables.push(markerGeo, markerMat);
+    for (let z = zStart + 40; z < zEnd; z += 85) {
+      const mx = this.idealLaneXAt(z);
+      const my = this.terrainHeightAt(mx, z) + 1.3;
+      const m = new THREE.Mesh(markerGeo, markerMat);
+      m.position.set(mx, my, z);
+      grp.add(m);
+    }
+
+    grp.visible = this.difficultyMode === 'easy';
+    this.scene.add(grp);
+    this.guideRibbonGroup = grp;
+  }
+
+  private buildIceAnomalyPortal(): void {
+    const dests: Array<{ stationId: WalkStationId; label: string }> = [
+      { stationId: 'qinling', label: 'Qinling Station (China · near McMurdo)' },
+      { stationId: 'neumayer', label: 'Neumayer III (Live Cam · Germany)' },
+      { stationId: 'mcmurdo', label: 'McMurdo Station (Live Cam · USA)' },
+    ];
+    this.anomalyTarget = dests[(this.track.chapter - 1) % dests.length];
+
+    const z = this.track.lengthM * 0.62;
+    const halfW = this.track.canyonWidthM * 0.5;
+    const x = this.centerX(z) + (this.track.chapter % 2 === 0 ? 1 : -1) * (halfW * 0.42);
+    const y = this.terrainHeightAt(x, z);
+    this.anomalyCenter.set(x, y, z);
+
+    const grp = new THREE.Group();
+    grp.position.set(x, y + 0.1, z);
+
+    const ringGeo = new THREE.TorusGeometry(4.2, 0.34, 10, 32);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xa855f7,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.y = 4.4;
+    grp.add(ring);
+    this.anomalyRing = ring;
+
+    const coreGeo = new THREE.CircleGeometry(3.85, 28);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.36,
+      side: THREE.DoubleSide,
+    });
+    const core = new THREE.Mesh(coreGeo, coreMat);
+    core.position.y = 4.4;
+    grp.add(core);
+
+    const spireGeo = new THREE.CylinderGeometry(0.18, 0.9, 26, 12, 1, true);
+    const spireMat = new THREE.MeshBasicMaterial({
+      color: 0xc084fc,
+      transparent: true,
+      opacity: 0.25,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const spire = new THREE.Mesh(spireGeo, spireMat);
+    spire.position.y = 13;
+    grp.add(spire);
+
+    this.scene.add(grp);
+    this.anomalyGroup = grp;
+    this.disposables.push(ringGeo, ringMat, coreGeo, coreMat, spireGeo, spireMat);
+  }
+
+  private buildVortexPortal(): void {
+    const z = this.track.lengthM * 0.90;
+    const x = this.centerX(z);
+    const y = this.terrainHeightAt(x, z);
+    this.vortexCenter.set(x, y, z);
+
+    const group = new THREE.Group();
+    group.position.set(x, y + 0.14, z);
+
+    // Dark abyss pit core
+    const pitGeo = new THREE.CircleGeometry(this.vortexRadius * 0.88, 36);
+    const pitMat = new THREE.MeshBasicMaterial({ color: 0x020617 });
+    const pit = new THREE.Mesh(pitGeo, pitMat);
+    pit.rotation.x = -Math.PI * 0.5;
+    group.add(pit);
+    this.disposables.push(pitGeo, pitMat);
+
+    // Concentric glowing portal rings swirling above the giant final hole
+    this.vortexRings = [];
+    const ringColors = [0x38bdf8, 0x2dd4bf, 0xfacc15, 0x06b6d4];
+    for (let i = 0; i < 4; i++) {
+      const r = this.vortexRadius * (0.42 + i * 0.18);
+      const rGeo = new THREE.TorusGeometry(r, 0.38 - i * 0.04, 10, 40);
+      const rMat = new THREE.MeshBasicMaterial({
+        color: ringColors[i],
+        transparent: true,
+        opacity: 0.88 - i * 0.14,
+      });
+      const rMesh = new THREE.Mesh(rGeo, rMat);
+      rMesh.rotation.x = Math.PI * 0.5;
+      rMesh.position.y = 0.25 + i * 0.85;
+      group.add(rMesh);
+      this.vortexRings.push(rMesh);
+      this.disposables.push(rGeo, rMat);
+    }
+
+    // Tall translucent turquoise beacon funnel visible far up the slope
+    const funnelGeo = new THREE.CylinderGeometry(this.vortexRadius * 1.18, this.vortexRadius * 0.85, 36, 28, 1, true);
+    const funnelMat = new THREE.MeshBasicMaterial({
+      color: 0x14b8a6,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const funnel = new THREE.Mesh(funnelGeo, funnelMat);
+    funnel.position.y = 18;
+    group.add(funnel);
+    this.disposables.push(funnelGeo, funnelMat);
+
+    this.scene.add(group);
+    this.vortexGroup = group;
+
+    // 3-Second Freefall Cylinder Tunnel: top half blue glacial ICE, bottom half layered DIRT/ROCK → Bermuda portal glow
+    const texCanvas = document.createElement('canvas');
+    texCanvas.width = 512;
+    texCanvas.height = 1024;
+    const ctx = texCanvas.getContext('2d')!;
+
+    // Base vertical gradient: sky-ice -> deep glacial blue -> rich clay/dirt -> basalt rock -> glowing turquoise portal
+    const grad = ctx.createLinearGradient(0, 0, 0, 1024);
+    grad.addColorStop(0.0, '#bae6fd');
+    grad.addColorStop(0.18, '#38bdf8');
+    grad.addColorStop(0.42, '#0284c7');
+    grad.addColorStop(0.48, '#78350f');
+    grad.addColorStop(0.68, '#451a03');
+    grad.addColorStop(0.84, '#292524');
+    grad.addColorStop(0.95, '#0f766e');
+    grad.addColorStop(1.0, '#5eead4');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 1024);
+
+    // Top half: crisp vertical glacial ice cracks & specular crystalline streaks
+    for (let i = 0; i < 64; i++) {
+      const ix = (i * 37) % 512;
+      const w = 2 + (i % 5);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(224,242,254,0.34)' : 'rgba(12,74,110,0.28)';
+      ctx.fillRect(ix, (i * 19) % 140, w, 240 + (i % 190));
+    }
+    ctx.strokeStyle = 'rgba(240,249,255,0.45)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 16; i++) {
+      ctx.beginPath();
+      const yBase = 40 + i * 26;
+      ctx.moveTo(0, yBase);
+      for (let xPos = 32; xPos <= 512; xPos += 32) {
+        ctx.lineTo(xPos, yBase + Math.sin(xPos * 0.05 + i) * 7);
+      }
+      ctx.stroke();
+    }
+
+    // Bottom half: layered sedimentary dirt, pebbles, roots & glowing Bermuda warp fissures
+    for (let i = 0; i < 38; i++) {
+      const sy = 485 + i * 13;
+      ctx.fillStyle =
+        i % 3 === 0
+          ? 'rgba(120,53,15,0.45)'
+          : i % 3 === 1
+            ? 'rgba(41,37,36,0.52)'
+            : 'rgba(180,83,9,0.28)';
+      ctx.fillRect(0, sy, 512, 6 + (i % 6));
+    }
+    for (let i = 0; i < 140; i++) {
+      const rx = (i * 73) % 512;
+      const ry = 490 + ((i * 59) % 450);
+      const rad = 3 + (i % 7);
+      ctx.fillStyle = ry > 860 ? 'rgba(94,234,212,0.5)' : i % 2 === 0 ? '#57534e' : '#713f12';
+      ctx.beginPath();
+      ctx.arc(rx, ry, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tunnelTex = new THREE.CanvasTexture(texCanvas);
+    tunnelTex.colorSpace = THREE.SRGBColorSpace;
+    tunnelTex.wrapS = THREE.RepeatWrapping;
+    tunnelTex.wrapT = THREE.ClampToEdgeWrapping;
+    tunnelTex.repeat.set(2, 1);
+
+    const tunnelGeo = new THREE.CylinderGeometry(8.8, 8.8, 96, 36, 1, true);
+    const tunnelMat = new THREE.MeshBasicMaterial({
+      map: tunnelTex,
+      side: THREE.BackSide,
+      fog: false,
+    });
+    const tunnelMesh = new THREE.Mesh(tunnelGeo, tunnelMat);
+
+    // Bright turquoise exit portal glow disc at bottom end of cylinder
+    const exitGeo = new THREE.CircleGeometry(9.2, 32);
+    const exitMat = new THREE.MeshBasicMaterial({ color: 0x99f6e4, fog: false, side: THREE.DoubleSide });
+    const exitDisc = new THREE.Mesh(exitGeo, exitMat);
+    exitDisc.rotation.x = -Math.PI * 0.5;
+    exitDisc.position.y = -47.5;
+
+    // Speed lines streaking upward inside the tunnel shaft
+    const lineCount = 80;
+    const linePositions = new Float32Array(lineCount * 6);
+    for (let i = 0; i < lineCount; i++) {
+      const angle = (i / lineCount) * Math.PI * 2 * 3;
+      const r = 4.2 + (i % 5) * 0.72;
+      const yTop = -44 + ((i * 11) % 88);
+      linePositions[i * 6 + 0] = Math.cos(angle) * r;
+      linePositions[i * 6 + 1] = yTop;
+      linePositions[i * 6 + 2] = Math.sin(angle) * r;
+      linePositions[i * 6 + 3] = Math.cos(angle) * r;
+      linePositions[i * 6 + 4] = yTop - 6.5;
+      linePositions[i * 6 + 5] = Math.sin(angle) * r;
+    }
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.7,
+      fog: false,
+    });
+    const speedLines = new THREE.LineSegments(lineGeo, lineMat);
+    this.vortexSpeedLines = speedLines;
+
+    const tunnelGroup = new THREE.Group();
+    tunnelGroup.add(tunnelMesh, exitDisc, speedLines);
+    tunnelGroup.visible = false;
+    this.scene.add(tunnelGroup);
+    this.vortexTunnelGroup = tunnelGroup;
+
+    this.disposables.push(tunnelTex, tunnelGeo, tunnelMat, exitGeo, exitMat, lineGeo, lineMat);
   }
 
   // ==================== VFX SPAWNERS ====================
@@ -2030,8 +2891,80 @@ export class AlpineRunSceneController {
     const halfW = this.track.canyonWidthM * 0.5;
     const isFinished = this.motionState === 'finished';
 
+    if (this.vortexFallTimer > 0) {
+      this.vortexFallTimer = Math.max(0, this.vortexFallTimer - dt);
+      const progress = clamp(1 - this.vortexFallTimer / this.vortexFallDuration, 0, 1);
+      if (this.vortexTunnelGroup) {
+        this.vortexTunnelGroup.visible = true;
+        this.vortexTunnelGroup.position.set(this.vortexCenter.x, this.vortexCenter.y - 120, this.vortexCenter.z);
+        this.vortexTunnelGroup.rotation.y += dt * 1.45;
+      }
+      if (this.vortexSpeedLines) {
+        this.vortexSpeedLines.position.y = ((elapsedTime * 58) % 24) - 12;
+      }
+      const tunnelY = THREE.MathUtils.lerp(42, -38, progress);
+      this.pos.set(this.vortexCenter.x, this.vortexCenter.y - 120 + tunnelY, this.vortexCenter.z);
+      this.pitch = -1.42;
+      this.roll += dt * 2.6;
+      this.speedMs = 46;
+
+      const vortexLayerLabel =
+        progress < 0.44
+          ? 'GLACIAL ICE SHAFT'
+          : progress < 0.80
+            ? 'DEEP DIRT & BEDROCK CORE'
+            : 'WARP PORTAL: BERMUDA!';
+
+      this.hudEmitAccum += dt;
+      if (this.hudEmitAccum >= 0.05 || this.vortexFallTimer <= 0.001) {
+        this.hudEmitAccum = 0;
+        this.callbacks.onTelemetry({
+          trackId: this.track.id,
+          motionState: 'airborne',
+          camMode: this.camMode,
+          speedKmh: Math.round(92 + progress * 118),
+          verticalSpeedMs: -58,
+          aglM: Math.round((1 - progress) * 420),
+          cliffProximityM: 2,
+          proximityActive: true,
+          progressPct: 90 + progress * 10,
+          elapsedSec: this.elapsedSec,
+          gatesHit: this.gatesHit,
+          gatesTotal: this.gates.length,
+          ringsHit: this.ringsHit,
+          ringsTotal: this.rings.length,
+          wingsuitSec: this.wingsuitSec,
+          score: this.score,
+          proximityScore: this.proximityScore,
+          comboMult: this.comboMult,
+          calloutText: vortexLayerLabel,
+          storyDispatch: null,
+          wildlifeNearby: null,
+          factCard: null,
+          crevasseHits: this.crevasseHits,
+          penguinHits: this.penguinHits,
+          eggsFound: this.eggsFound,
+          eggsTotal: this.easterEggs.length,
+          vortexFallActive: true,
+          vortexFallProgress: progress,
+          vortexLayerLabel,
+          vortexDepthM: Math.round(progress * 1240),
+          finished: false,
+        });
+      }
+
+      if (this.vortexFallTimer <= 0.001 && !this.bermudaDispatched) {
+        this.bermudaDispatched = true;
+        this.callbacks.onEnterBermuda?.();
+      }
+      return;
+    }
+
     if (!isFinished) {
       this.elapsedSec += dt;
+
+      if (this.spinChaosTimer > 0) this.spinChaosTimer = Math.max(0, this.spinChaosTimer - dt);
+      if (this.penguinStrikeSpinTimer > 0) this.penguinStrikeSpinTimer = Math.max(0, this.penguinStrikeSpinTimer - dt);
 
       if (this.crevasseRescueTimer > 0) {
         this.crevasseRescueTimer = Math.max(0, this.crevasseRescueTimer - dt);
@@ -2061,7 +2994,7 @@ export class AlpineRunSceneController {
           if (this.crevasseRescueTimer <= 0.001) {
             this.pos.copy(this.crevasseRescueTarget);
             this.motionState = 'skiing';
-            this.speedMs = 20;
+            this.speedMs = 17;
             this.yaw = Math.atan2(
               this.centerX(this.pos.z + 25) - this.pos.x,
               25
@@ -2074,22 +3007,36 @@ export class AlpineRunSceneController {
         this.wingsuitOpen = THREE.MathUtils.lerp(this.wingsuitOpen, 0, dt * 10);
 
         const norm = this.estimateTerrainNormal(this.pos.x, this.pos.z);
-        const targetYaw = this.yaw + steerInput * dt * 1.85;
-        this.yaw = clamp(targetYaw, -1.05, 1.05);
-        this.roll = THREE.MathUtils.lerp(this.roll, steerInput * 0.52, dt * 8);
+        const isEasy = this.difficultyMode === 'easy';
+        // Responsive carving + gentle auto-centering toward the optimal safe lane in Easy mode
+        if (Math.abs(steerInput) > 0.05) {
+          this.yaw = clamp(this.yaw + steerInput * dt * (isEasy ? 1.95 : 2.45), -1.08, 1.08);
+        } else {
+          const targetX = isEasy ? this.idealLaneXAt(this.pos.z + 28) : this.centerX(this.pos.z + 32);
+          const desiredDownhill = Math.atan2(
+            clamp(targetX - this.pos.x, -26, 26),
+            isEasy ? 28 : 32
+          );
+          this.yaw = THREE.MathUtils.lerp(
+            this.yaw,
+            clamp(desiredDownhill, -0.58, 0.58),
+            dt * (isEasy ? 2.15 : 1.05)
+          );
+        }
+        this.roll = THREE.MathUtils.lerp(this.roll, steerInput * (isEasy ? 0.42 : 0.55), dt * 10);
 
-        // Downhill gravity component along ski heading
+        // Easy mode: calmer forgiving pace to learn obstacles & read character quests
         const fwdX = Math.sin(this.yaw);
         const fwdZ = Math.cos(this.yaw);
-        const slopePull = Math.max(0.14, -(fwdX * norm.x + fwdZ * norm.z) * 1.15 + 0.34);
+        const slopePull = Math.max(0.11, -(fwdX * norm.x + fwdZ * norm.z) * 1.0 + 0.28);
 
-        let targetAccel = 9.81 * slopePull * 1.65;
-        if (pitchInput > 0.2) targetAccel += 11.5; // Tuck boost
-        if (pitchInput < -0.2) targetAccel -= 16.0; // Snowplow brake
+        let targetAccel = 9.81 * slopePull * (isEasy ? 1.02 : 1.42);
+        if (pitchInput > 0.2) targetAccel += isEasy ? 5.8 : 9.2; // Tuck boost
+        if (pitchInput < -0.2) targetAccel -= 15.0; // Snowplow brake
 
-        const carveDrag = Math.abs(steerInput) * 0.045;
-        this.speedMs += (targetAccel - this.speedMs * (0.085 + carveDrag)) * dt;
-        this.speedMs = clamp(this.speedMs, 16, 48); // ~58 to 172 km/h on skis
+        const carveDrag = Math.abs(steerInput) * (isEasy ? 0.045 : 0.036);
+        this.speedMs += (targetAccel - this.speedMs * (isEasy ? 0.115 + carveDrag : 0.092 + carveDrag)) * dt;
+        this.speedMs = isEasy ? clamp(this.speedMs, 10, 24) : clamp(this.speedMs, 13, 36);
 
         const prevGround = this.terrainHeightAt(this.pos.x, this.pos.z);
         this.pos.x += fwdX * this.speedMs * dt;
@@ -2113,7 +3060,10 @@ export class AlpineRunSceneController {
             this.crevasseRescueTarget.set(safeX, this.terrainHeightAt(safeX, safeZ), safeZ);
             this.audio.playLandImpact(1.0);
             this.spawnSnowBurst(this.pos, 26, 7.0);
-            this.triggerCallout('CREVASSE FALL! ROPE TEAM WINCH RESCUE', 2.2);
+            this.triggerCallout(
+              FUNNY_CREVASSE_CALLOUTS[(this.crevasseHits - 1) % FUNNY_CREVASSE_CALLOUTS.length],
+              2.5
+            );
             const fact = CREVASSE_FACTS[(this.crevasseHits - 1) % CREVASSE_FACTS.length];
             this.factCard = { title: fact.title, detail: fact.detail, kind: 'crevasse' };
             this.factTimer = 8.0;
@@ -2149,8 +3099,15 @@ export class AlpineRunSceneController {
         }
       } else if (this.motionState === 'airborne') {
         this.wingsuitOpen = THREE.MathUtils.lerp(this.wingsuitOpen, 0, dt * 8);
-        this.yaw = clamp(this.yaw + steerInput * dt * 1.1, -1.1, 1.1);
-        this.roll = THREE.MathUtils.lerp(this.roll, steerInput * 0.32, dt * 6);
+        this.yaw = clamp(this.yaw + steerInput * dt * 1.5, -1.1, 1.1);
+        this.roll = THREE.MathUtils.lerp(this.roll, steerInput * 0.45, dt * 8);
+        // Responsive mid-air lateral shift so side-jumping can dodge crevasses & grab gold/rescue beacons
+        if (Math.abs(steerInput) > 0.05) {
+          const leftX = Math.cos(this.yaw);
+          const leftZ = -Math.sin(this.yaw);
+          this.vel.x += leftX * steerInput * 16.5 * dt;
+          this.vel.z += leftZ * steerInput * 16.5 * dt;
+        }
         this.vel.y -= 17.5 * dt;
         this.pos.addScaledVector(this.vel, dt);
         this.speedMs = Math.hypot(this.vel.x, this.vel.z);
@@ -2320,6 +3277,92 @@ export class AlpineRunSceneController {
         }
       }
 
+      // Flying Jet-Penguins swooping mid-air across the track!
+      for (const fp of this.flyingPenguins) {
+        const dz = fp.z - this.pos.z;
+        if (!fp.active && dz > -8 && dz < fp.triggerDistZ) {
+          fp.active = true;
+        }
+        if (fp.active) {
+          fp.x += fp.vx * dt;
+          fp.z += fp.vz * dt;
+          const groundHere = this.terrainHeightAt(fp.x, fp.z);
+          fp.y = groundHere + 5.2 + Math.sin(elapsedTime * 5.2 + fp.phase) * 2.1;
+          fp.root.position.set(fp.x, fp.y, fp.z);
+          fp.root.rotation.set(0.38, Math.atan2(fp.vx, fp.vz), Math.sin(elapsedTime * 11 + fp.phase) * 0.25);
+          const flap = Math.sin(elapsedTime * 22 + fp.phase) * 0.85;
+          fp.leftFlipper.rotation.z = -0.3 - flap;
+          fp.rightFlipper.rotation.z = 0.3 + flap;
+          fp.flame.scale.y = 0.8 + Math.sin(elapsedTime * 35 + fp.phase) * 0.35;
+
+          if (!fp.hitPlayer) {
+            const dist3 = Math.hypot(fp.x - this.pos.x, fp.y - (this.pos.y + 1.2), fp.z - this.pos.z);
+            if (dist3 < 5.6) {
+              fp.hitPlayer = true;
+              this.penguinHits++;
+              this.penguinStrikeSpinTimer = 0.9;
+              this.audio.playLandImpact(1.0);
+              this.spawnSnowBurst(this.pos, 32, 8.5);
+              this.vel.x += Math.sign(fp.vx || 1) * 10.5;
+              this.triggerCallout("MID-AIR PENGUIN STRIKE! 'NOOT NOOT!'", 2.4);
+              const pFact = FLYING_PENGUIN_FACTS[(this.penguinHits - 1) % FLYING_PENGUIN_FACTS.length];
+              this.factCard = { title: pFact.title, detail: pFact.detail, kind: 'penguin-air' };
+              this.factTimer = 6.5;
+            }
+          }
+        }
+      }
+
+      // Funny Side-Terrace Traps: Banana-Ice Spin Patches & Sneeze Snow Geysers
+      for (const tr of this.surpriseTraps) {
+        if (tr.kind === 'banana-ice') {
+          tr.accentObj.rotation.y += dt * 2.2;
+          tr.accentObj.position.y = 1.35 + Math.sin(elapsedTime * 3.4) * 0.2;
+        } else {
+          tr.accentObj.scale.y = 0.85 + Math.sin(elapsedTime * 5.0) * 0.22;
+        }
+        if (!tr.triggered && this.crevasseRescueTimer <= 0) {
+          const dXZ = Math.hypot(tr.x - this.pos.x, tr.z - this.pos.z);
+          if (dXZ < tr.radius && this.aglM < 5.5) {
+            tr.triggered = true;
+            const tFact = TRAP_FACTS[tr.kind];
+            this.factCard = { title: tFact.title, detail: tFact.detail, kind: 'trap' };
+            this.factTimer = 5.5;
+            if (tr.kind === 'banana-ice') {
+              this.spinChaosTimer = 0.95;
+              this.speedMs = Math.min(34, this.speedMs + 5.5);
+              this.score += 300;
+              this.audio.playGateChime(5, false);
+              this.spawnSnowBurst(this.pos, 22, 6.5);
+              this.triggerCallout('BANANA ICE! WHEEEE! +300', 1.8);
+            } else {
+              this.vel.set(Math.sin(this.yaw) * Math.max(this.speedMs, 18), 19.5, Math.cos(this.yaw) * Math.max(this.speedMs, 18));
+              this.pos.y += 0.6;
+              this.motionState = 'airborne';
+              this.score += 450;
+              this.audio.playWingsuitOpen();
+              this.spawnSnowBurst(this.pos, 34, 9.0);
+              this.triggerCallout('ACHOO! GEYSER LAUNCH! +450', 2.0);
+            }
+          }
+        }
+      }
+
+      // Giant Final Vortex Portal Hole -> 3-second freefall down Ice/Dirt tunnel -> Bermuda Triangle!
+      if (this.vortexGroup) {
+        this.vortexRings.forEach((rm, i) => {
+          rm.rotation.z += dt * (1.8 + i * 0.45) * (i % 2 === 0 ? 1 : -1);
+        });
+        const dvXZ = Math.hypot(this.pos.x - this.vortexCenter.x, this.pos.z - this.vortexCenter.z);
+        if (dvXZ < this.vortexRadius * 0.92 && this.vortexFallTimer <= 0 && !this.bermudaDispatched) {
+          this.vortexFallTimer = this.vortexFallDuration;
+          this.audio.playLandImpact(1.0);
+          this.audio.playWingsuitOpen();
+          this.spawnSnowBurst(this.vortexCenter, 42, 10.0);
+          this.triggerCallout('SWALLOWED BY THE VORTEX! HANG ON...', 3.0);
+        }
+      }
+
       // Explorative Antarctic Easter Eggs
       for (const egg of this.easterEggs) {
         if (!egg.collected) {
@@ -2346,6 +3389,63 @@ export class AlpineRunSceneController {
             };
             this.factTimer = 8.5;
             this.audio.playRadioCrackle();
+          }
+        }
+      }
+
+      // Structured Expedition Tasks: Rescue Stranded Climbers, Fix Weather Relay, Collect Gold Caches
+      for (const task of this.missionTasks) {
+        if (!task.completed) {
+          if (task.kind === 'gold') {
+            const gem = task.heroObj.children[1];
+            if (gem) {
+              gem.rotation.y += dt * 2.4;
+              gem.position.y = 1.95 + Math.sin(elapsedTime * 3.8) * 0.25;
+            }
+          } else if (task.kind === 'rescue') {
+            // Wave arms enthusiastically for help
+            const leftArm = task.heroObj.children[2];
+            const rightArm = task.heroObj.children[3];
+            if (leftArm && rightArm) {
+              const wave = Math.sin(elapsedTime * 8.0) * 0.45;
+              leftArm.rotation.z = 0.85 + wave;
+              rightArm.rotation.z = -0.85 - wave;
+            }
+          } else if (task.kind === 'help') {
+            const dish = task.heroObj.children[1];
+            if (dish) dish.rotation.y += dt * 1.1;
+          }
+
+          const dXZ = Math.hypot(task.x - this.pos.x, task.z - this.pos.z);
+          const triggerRadius = task.kind === 'gold' ? 9.5 : 12.5;
+          if (dXZ < triggerRadius && Math.abs(task.y - this.pos.y) < 32) {
+            task.completed = true;
+            task.beaconMat.color.setHex(0x10b981);
+            task.beaconMat.opacity = 0.16;
+            if (task.kind === 'gold') {
+              task.heroObj.visible = false;
+              task.beacon.visible = false;
+              this.score += 600;
+              this.audio.playGateChime(7, true);
+              this.triggerCallout('GOLD FOUND! +600 PTS', 1.6);
+            } else if (task.kind === 'rescue') {
+              this.score += 1200;
+              this.audio.playGateChime(8, true);
+              this.audio.playRadioCrackle();
+              this.triggerCallout('RESCUE COMPLETE! +1,200 PTS', 2.2);
+            } else {
+              this.score += 1000;
+              this.audio.playGateChime(6, true);
+              this.audio.playRadioCrackle();
+              this.triggerCallout('WEATHER RELAY FIXED! +1,000 PTS', 2.1);
+            }
+            this.spawnSnowBurst(new THREE.Vector3(task.x, task.y + 1.5, task.z), 20, 6.0);
+            this.factCard = {
+              title: task.kind === 'rescue' ? 'Rescue Complete!' : task.kind === 'help' ? 'Researcher Helped!' : 'Antarctic Gold Found!',
+              detail: task.storyText,
+              kind: task.kind,
+            };
+            this.factTimer = 7.0;
           }
         }
       }
@@ -2390,9 +3490,15 @@ export class AlpineRunSceneController {
       this.aglM
     );
 
-    // Pose Sculpted Explorer Rig
+    // Pose Sculpted Explorer Rig (add goofy spin on banana-ice / mid-air penguin hit!)
     this.explorer.root.position.copy(this.pos);
-    this.explorer.root.rotation.set(0, this.yaw, 0);
+    const chaosYaw =
+      this.spinChaosTimer > 0
+        ? this.spinChaosTimer * Math.PI * 4.5
+        : this.penguinStrikeSpinTimer > 0
+          ? this.penguinStrikeSpinTimer * Math.PI * 3.2
+          : 0;
+    this.explorer.root.rotation.set(0, this.yaw + chaosYaw, 0);
 
     const isFlying = this.wingsuitOpen > 0.35;
     this.explorer.leftWing.visible = this.wingsuitOpen > 0.1;
@@ -2500,6 +3606,77 @@ export class AlpineRunSceneController {
     this.sunLight.position.set(this.pos.x + 85, this.pos.y + 115, this.pos.z - 55);
     this.sunLight.target.position.copy(this.pos);
 
+    // Compute next upcoming uncompleted mission task for live HUD guidance
+    let rescuedDone = 0;
+    let rescuedTotal = 0;
+    let helpedDone = 0;
+    let helpedTotal = 0;
+    let goldDone = 0;
+    let goldTotal = 0;
+    let nextTask: ExpeditionTaskEntry | null = null;
+    for (const t of this.missionTasks) {
+      if (t.kind === 'rescue') {
+        rescuedTotal++;
+        if (t.completed) rescuedDone++;
+      } else if (t.kind === 'help') {
+        helpedTotal++;
+        if (t.completed) helpedDone++;
+      } else {
+        goldTotal++;
+        if (t.completed) goldDone++;
+      }
+      if (!t.completed && t.z >= this.pos.z - 12 && (!nextTask || t.z < nextTask.z)) {
+        nextTask = t;
+      }
+    }
+    const tasksDone = rescuedDone + helpedDone + goldDone;
+    const tasksTotal = rescuedTotal + helpedTotal + goldTotal;
+    const activeTaskDistM = nextTask
+      ? Math.round(Math.hypot(nextTask.x - this.pos.x, nextTask.z - this.pos.z))
+      : null;
+    let activeTaskSide: 'left' | 'right' | 'ahead' | null = null;
+    if (nextTask) {
+      const dx = nextTask.x - this.pos.x;
+      if (Math.abs(dx) < 8) activeTaskSide = 'ahead';
+      else activeTaskSide = dx > 0 ? 'left' : 'right'; // Looking along +Z, +X is camera-left
+    }
+
+    // Mid-slope Ice Anomaly Portal animation & warp trigger
+    if (this.anomalyGroup && this.anomalyRing) {
+      this.anomalyRing.rotation.z += dt * 1.5;
+      this.anomalyRing.rotation.y += dt * 0.55;
+      const daXZ = Math.hypot(this.pos.x - this.anomalyCenter.x, this.pos.z - this.anomalyCenter.z);
+      if (daXZ < 6.4 && !this.anomalyTriggered && this.vortexFallTimer <= 0) {
+        this.anomalyTriggered = true;
+        this.audio.playGateChime(8, true);
+        this.audio.playRadioCrackle();
+        this.triggerCallout(`ICE ANOMALY! WARPING TO ${this.anomalyTarget.label}`, 2.5);
+        this.callbacks.onAnomalyWarp?.(this.anomalyTarget.stationId, this.anomalyTarget.label);
+      }
+    }
+
+    // Easy-mode live hazard & quest preview ahead so players learn the track and stories
+    let warning: string | null = null;
+    if (this.difficultyMode === 'easy') {
+      const nextCrev = this.crevasses.find((c) => !c.triggered && c.z > this.pos.z && c.z - this.pos.z < 92);
+      const anomDistZ = this.anomalyCenter.z - this.pos.z;
+      if (anomDistZ > 6 && anomDistZ < 95 && !this.anomalyTriggered) {
+        warning = `Ice Anomaly (${Math.round(anomDistZ)}m) → Warp to ${this.anomalyTarget.label}`;
+      } else if (nextCrev) {
+        const sideHint = nextCrev.offsetX >= 0 ? 'Stay RIGHT on green lane or Jump' : 'Stay LEFT on green lane or Jump';
+        warning = `Crevasse (${Math.round(nextCrev.z - this.pos.z)}m) · ${sideHint}`;
+      } else if (nextTask && activeTaskDistM !== null && activeTaskDistM < 110) {
+        const verb =
+          nextTask.kind === 'rescue'
+            ? 'Rescue Alpinist'
+            : nextTask.kind === 'help'
+              ? 'Help Relay Team'
+              : 'Collect Gold Cache';
+        warning = `${verb} (${activeTaskDistM}m ${activeTaskSide ?? 'ahead'}) · Follow glowing beacon!`;
+      }
+    }
+    this.hazardWarning = warning;
+
     // Emit HUD telemetry at ~20 Hz
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.05 || this.motionState === 'finished') {
@@ -2508,6 +3685,7 @@ export class AlpineRunSceneController {
         trackId: this.track.id,
         motionState: this.motionState,
         camMode: this.camMode,
+        difficultyMode: this.difficultyMode,
         speedKmh: Math.round(speedKmh),
         verticalSpeedMs: Math.round(this.vel.y),
         aglM: Math.round(this.aglM * 10) / 10,
@@ -2526,11 +3704,25 @@ export class AlpineRunSceneController {
         calloutText: this.calloutText,
         storyDispatch: this.storyDispatch,
         wildlifeNearby: this.wildlifeNearby,
+        hazardWarning: this.hazardWarning,
+        anomalyTargetLabel: this.anomalyTarget.label,
         factCard: this.factCard,
         crevasseHits: this.crevasseHits,
         penguinHits: this.penguinHits,
         eggsFound: this.eggsFound,
         eggsTotal: this.easterEggs.length,
+        tasksDone,
+        tasksTotal,
+        activeTaskLabel: nextTask ? nextTask.label : tasksTotal > 0 ? 'Reach Station Finish!' : null,
+        activeTaskKind: nextTask ? nextTask.kind : null,
+        activeTaskDistM,
+        activeTaskSide,
+        rescuedDone,
+        rescuedTotal,
+        helpedDone,
+        helpedTotal,
+        goldDone,
+        goldTotal,
         finished: this.motionState === 'finished',
       });
     }
@@ -2602,6 +3794,27 @@ export class AlpineRunSceneController {
   }
 
   private updateCamera(dt: number): void {
+    // Dramatic vertical freefall camera inside the Ice → Dirt → Bermuda Vortex Tunnel!
+    if (this.vortexFallTimer > 0) {
+      const progress = clamp(1 - this.vortexFallTimer / this.vortexFallDuration, 0, 1);
+      const tunnelBaseY = this.vortexCenter.y - 120;
+      const camY = tunnelBaseY + THREE.MathUtils.lerp(45, -34, progress);
+      const wobbleX = Math.sin(this.elapsedSec * 7.5) * 1.35;
+      const wobbleZ = Math.cos(this.elapsedSec * 6.2) * 1.35;
+      this.camera.position.set(
+        this.vortexCenter.x + wobbleX,
+        camY,
+        this.vortexCenter.z + wobbleZ
+      );
+      this.camera.lookAt(this.vortexCenter.x, tunnelBaseY - 62, this.vortexCenter.z);
+      this.camera.rotateZ(progress * Math.PI * 3.0);
+      const targetTunnelFov = 78 + progress * 28;
+      this.camFov = THREE.MathUtils.lerp(this.camFov, targetTunnelFov, dt * 6);
+      this.camera.fov = this.camFov;
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
     const fwdX = Math.sin(this.yaw);
     const fwdZ = Math.cos(this.yaw);
 

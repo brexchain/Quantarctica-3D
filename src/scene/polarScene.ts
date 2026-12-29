@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { PolarAudioEngine } from '../utils/polarAudio';
+import { isSoftwareWebGL } from '../utils/webglInfo';
 import {
   ICEBERGS,
   ICE_CORE_SITES,
@@ -27,6 +28,7 @@ import type {
   LightingPreset,
   LiveCameraMode,
   ProbeReading,
+  BaseMapMode,
   SceneConfig,
   SelectedFeature,
   StationWeather,
@@ -55,7 +57,7 @@ import {
   type WildlifeAnimEntry,
 } from './polarLayers';
 import {
-  buildTerrainGrid,
+  getCachedTerrainGrid,
   createBezelDialTexture,
   createCloudDeckTexture,
   createContactShadowTexture,
@@ -115,6 +117,7 @@ export interface PolarSceneCallbacks {
   onInfragreenHud?: (hud: { headingDeg: number; refLat: number; refLon: number }) => void;
   onContextMenu?: (payload: AtlasContextMenuPayload) => void;
   onContextLost?: () => void;
+  onSurfacePreloaded?: (mode: BaseMapMode) => void;
 }
 
 const CAMERA_PRESETS: Record<
@@ -262,6 +265,8 @@ export class PolarSceneController {
   private activeIceTex: THREE.DataTexture | null = null;
   private activeBedrockTex: THREE.DataTexture | null = null;
   private activeSeaIceTex: THREE.DataTexture | null = null;
+  private readonly iceTexCache = new Map<string, THREE.DataTexture>();
+  private preloadTimer: number | null = null;
   private readonly _rayOrigin = new THREE.Vector3();
   private readonly _rayDown = new THREE.Vector3(0, -1, 0);
   private targetIceOpacity = 1.0;
@@ -292,20 +297,7 @@ export class PolarSceneController {
     this.currentWireOpacity = isBedrock ? 0.14 : 0.0;
     this.targetWireOpacity = this.currentWireOpacity;
 
-    this.isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas');
-        const gl = probe.getContext('webgl2');
-        if (!gl) return true;
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-        const gpu = String(gl.getParameter(param));
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
+    this.isSoftwareGl = isSoftwareWebGL();
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -404,8 +396,8 @@ export class PolarSceneController {
     shadowPlane.position.y = -2.14;
     this.scene.add(shadowPlane);
 
-    // High-resolution cached terrain grid (360x360)
-    this.grid = buildTerrainGrid();
+    // High-resolution cached terrain grid (360x360, built once per session)
+    this.grid = getCachedTerrainGrid();
 
     // Generate sharp tangent-space normal & roughness maps for ice & bedrock
     const iceDetail = createTerrainDetailMaps(this.grid, false, this.maxAnisotropy);
@@ -779,6 +771,7 @@ export class PolarSceneController {
 
     this.lastTs = performance.now();
     this.tick();
+    this.scheduleBackgroundSurfacePreload();
   }
 
   private addStarfield(): void {
@@ -827,6 +820,13 @@ export class PolarSceneController {
 
   public setLiveWeather(weather: Record<string, StationWeather>): void {
     this.liveWeather = weather;
+    // Invalidate cached temperature textures so live Open-Meteo temperatures refresh cleanly
+    for (const [k, tex] of this.iceTexCache.entries()) {
+      if (k.startsWith('temperature|')) {
+        if (tex !== this.activeIceTex) tex.dispose();
+        this.iceTexCache.delete(k);
+      }
+    }
     if (this.config.baseMode === 'temperature') {
       this.lastTexKey = '';
       this.refreshSurfaceTextures();
@@ -1039,22 +1039,56 @@ export class PolarSceneController {
     }
   }
 
+  private scheduleBackgroundSurfacePreload(): void {
+    // Only preload bedrock so startup stays crisp and fast; other surfaces load on demand when selected
+    const order: BaseMapMode[] = ['bedrock'];
+    let idx = 0;
+
+    const loadNext = () => {
+      if (this.disposed || idx >= order.length) return;
+      const mode = order[idx++];
+      const contoursOn = this.config.layers.contours;
+      const key = `${mode}|${this.config.month}|${contoursOn ? 1 : 0}`;
+      if (!this.iceTexCache.has(key)) {
+        const tex = createSurfaceTexture(
+          this.grid,
+          mode,
+          false,
+          this.config.month,
+          contoursOn,
+          this.maxAnisotropy,
+          this.liveWeather
+        );
+        this.iceTexCache.set(key, tex);
+      }
+      this.callbacks.onSurfacePreloaded?.(mode);
+      // Stagger each heavy canvas synthesis so the frame loop stays smooth
+      this.preloadTimer = window.setTimeout(loadNext, mode === 'temperature' ? 360 : 220);
+    };
+
+    this.preloadTimer = window.setTimeout(loadNext, 420);
+  }
+
   private refreshSurfaceTextures(): void {
     const contoursOn = this.config.layers.contours;
     const key = `${this.config.baseMode}|${this.config.month}|${contoursOn ? 1 : 0}`;
     if (key === this.lastTexKey) return;
     this.lastTexKey = key;
 
-    const nextIceTex = createSurfaceTexture(
-      this.grid,
-      this.config.baseMode,
-      false,
-      this.config.month,
-      contoursOn,
-      this.maxAnisotropy,
-      this.liveWeather
-    );
-    if (this.activeIceTex) this.activeIceTex.dispose();
+    let nextIceTex = this.iceTexCache.get(key);
+    if (!nextIceTex) {
+      nextIceTex = createSurfaceTexture(
+        this.grid,
+        this.config.baseMode,
+        false,
+        this.config.month,
+        contoursOn,
+        this.maxAnisotropy,
+        this.liveWeather
+      );
+      this.iceTexCache.set(key, nextIceTex);
+      this.callbacks.onSurfacePreloaded?.(this.config.baseMode);
+    }
     this.activeIceTex = nextIceTex;
     this.iceMat.map = nextIceTex;
     this.iceMat.needsUpdate = true;
@@ -1088,21 +1122,11 @@ export class PolarSceneController {
 
   private repositionMarkers(): void {
     const bedrockCutaway = this.isBedrockCutaway();
-    const targetMesh = bedrockCutaway ? this.bedrockMesh : this.iceMesh;
     const targetGroupY = bedrockCutaway ? this.bedrockGroup.position.y : this.iceGroup.position.y;
-    const savedParentY = targetMesh.parent ? targetMesh.parent.position.y : 0;
-    this.scene.updateMatrixWorld(true);
-    this.raycaster.layers.set(0);
 
-    const exactLocalY = (x: number, z: number): number => {
-      this._rayOrigin.set(x, 12, z);
-      this.raycaster.set(this._rayOrigin, this._rayDown);
-      const hits = this.raycaster.intersectObject(targetMesh, false);
-      if (hits.length > 0) {
-        return hits[0].point.y - savedParentY;
-      }
-      return this.getTerrainSurfaceLocalY(x, z, bedrockCutaway);
-    };
+    // Fast analytical height-grid lookup replaces millions of synchronous triangle raycasts on mount/relief change
+    const exactLocalY = (x: number, z: number): number =>
+      this.getTerrainSurfaceLocalY(x, z, bedrockCutaway);
 
     for (const entry of this.markerEntries) {
       if (entry.kind === 'lake') {
@@ -2561,8 +2585,16 @@ export class PolarSceneController {
     this.vehicleWake.dispose();
     this.vehicleAudio.dispose();
     this.terminatorRig.dispose();
+    if (this.preloadTimer !== null) {
+      window.clearTimeout(this.preloadTimer);
+      this.preloadTimer = null;
+    }
     this.currentSystem.dispose();
-    this.activeIceTex?.dispose();
+    for (const tex of this.iceTexCache.values()) {
+      tex.dispose();
+    }
+    this.iceTexCache.clear();
+    this.activeIceTex = null;
     this.activeBedrockTex?.dispose();
     this.activeSeaIceTex?.dispose();
     this.iceWireMat.dispose();

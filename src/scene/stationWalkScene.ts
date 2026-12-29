@@ -10,6 +10,7 @@ import {
 import { latLonToXZ } from '../data/polarMath';
 import { getNearbyStations, formatDistanceKm, formatElevDiffM, cardinalFromDeg } from '../data/nearbyStations';
 import { getWalkStationBlueprint } from '../data/stationWalkData';
+import { isSoftwareWebGL } from '../utils/webglInfo';
 import type {
   ProjectedAtlasStationHud,
   ProjectedContinentHud,
@@ -932,18 +933,7 @@ export class StationWalkSceneController {
     this.callbacks = callbacks;
     this.blueprint = getWalkStationBlueprint(initialStationId);
 
-    // Software-GL detection
-    let sw = false;
-    try {
-      const probe = document.createElement('canvas').getContext('webgl2');
-      if (probe) {
-        const dbg = probe.getExtension('WEBGL_debug_renderer_info');
-        const str = dbg ? String(probe.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
-        sw = /swiftshader|llvmpipe|softpipe/i.test(str);
-      }
-    } catch {
-      sw = false;
-    }
+    const sw = isSoftwareWebGL();
     this.isSoftwareGl = sw;
 
     const width = Math.max(container.clientWidth, 1);

@@ -74,6 +74,8 @@ interface ControlDockProps {
   activeTab: DockTab;
   collapsed: boolean;
   isFullscreen?: boolean;
+  readySurfaceModes?: Record<string, boolean>;
+  surfaceShowcaseActive?: boolean;
   onTabChange: (tab: DockTab) => void;
   onToggleCollapse: () => void;
   onToggleFullscreen?: () => void;
@@ -92,6 +94,8 @@ export function ControlDock({
   activeTab,
   collapsed,
   isFullscreen = false,
+  readySurfaceModes,
+  surfaceShowcaseActive = false,
   onTabChange,
   onToggleCollapse,
   onToggleFullscreen,
@@ -256,24 +260,43 @@ export function ControlDock({
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-[11px] text-slate-400 mr-0.5 whitespace-nowrap">Surface</span>
-                  {BASE_MODES.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => onUpdateConfig({ baseMode: m.id })}
-                      className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                        config.baseMode === m.id
-                          ? m.id === 'infragreen'
-                            ? 'bg-emerald-400 text-[#021a0e] font-semibold shadow shadow-emerald-500/35'
-                            : 'bg-sky-400 text-slate-950'
-                          : m.id === 'infragreen'
-                            ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-900/70 hover:text-emerald-100'
-                            : 'bg-slate-800/70 text-slate-300 hover:bg-slate-700/80 hover:text-white'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
+                  {BASE_MODES.map((m) => {
+                    const isActive = config.baseMode === m.id;
+                    const isReady = readySurfaceModes ? readySurfaceModes[m.id] !== false : true;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => onUpdateConfig({ baseMode: m.id })}
+                        title={
+                          isReady
+                            ? `Switch to ${m.label} surface`
+                            : `${m.label} preparing in background…`
+                        }
+                        className={`relative px-2.5 py-1 rounded text-[11px] font-medium transition-all duration-200 whitespace-nowrap cursor-pointer ${
+                          isActive
+                            ? m.id === 'infragreen'
+                              ? 'bg-emerald-400 text-[#021a0e] font-bold ring-2 ring-emerald-200/90 shadow-md shadow-emerald-500/40 scale-[1.03]'
+                              : m.id === 'bedrock'
+                                ? 'bg-amber-400 text-slate-950 font-bold ring-2 ring-amber-200/90 shadow-md shadow-amber-500/40 scale-[1.03]'
+                                : 'bg-sky-400 text-slate-950 font-bold ring-2 ring-sky-200/90 shadow-md shadow-sky-500/35 scale-[1.03]'
+                            : m.id === 'infragreen'
+                              ? `bg-emerald-950/70 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-900/70 hover:text-emerald-100 ${!isReady ? 'opacity-60' : ''}`
+                              : `bg-slate-800/70 text-slate-300 hover:bg-slate-700/80 hover:text-white ${!isReady ? 'opacity-60' : ''}`
+                        }`}
+                      >
+                        {m.label}
+                        {!isReady && !isActive && (
+                          <span className="ml-1 text-[9px] text-slate-400">·</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {surfaceShowcaseActive && (
+                    <span className="text-[10px] font-mono text-sky-300/90 px-1.5 py-0.5 rounded bg-sky-950/75 border border-sky-400/30 whitespace-nowrap">
+                      Previewing surfaces
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-3">
                   <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer select-none whitespace-nowrap">

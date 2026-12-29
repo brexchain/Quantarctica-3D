@@ -15,9 +15,11 @@ export type AppViewMode =
   | 'sunrise'
   | 'glass-globe'
   | 'station-walk'
-  | 'alpine-run';
+  | 'alpine-run'
+  | 'bermuda';
 
 export type AlpineStartMode = 'ski' | 'wingsuit';
+export type AlpineDifficultyMode = 'easy' | 'normal';
 export type AlpineMotionState = 'skiing' | 'airborne' | 'wingsuit' | 'finished';
 export type AlpineCamMode = 'chase' | 'visor' | 'cinematic';
 
@@ -25,6 +27,7 @@ export interface AlpineTelemetry {
   trackId: string;
   motionState: AlpineMotionState;
   camMode: AlpineCamMode;
+  difficultyMode?: AlpineDifficultyMode;
   speedKmh: number;
   verticalSpeedMs: number;
   aglM: number;
@@ -43,11 +46,33 @@ export interface AlpineTelemetry {
   calloutText: string | null;
   storyDispatch: string | null;
   wildlifeNearby: string | null;
-  factCard: { title: string; detail: string; kind: 'crevasse' | 'penguin' | 'easter-egg' } | null;
+  hazardWarning?: string | null;
+  anomalyTargetLabel?: string | null;
+  factCard: {
+    title: string;
+    detail: string;
+    kind: 'crevasse' | 'penguin' | 'easter-egg' | 'rescue' | 'help' | 'gold' | 'penguin-air' | 'trap' | 'anomaly';
+  } | null;
   crevasseHits: number;
   penguinHits: number;
   eggsFound: number;
   eggsTotal: number;
+  tasksDone?: number;
+  tasksTotal?: number;
+  activeTaskLabel?: string | null;
+  activeTaskKind?: 'rescue' | 'help' | 'gold' | null;
+  activeTaskDistM?: number | null;
+  activeTaskSide?: 'left' | 'right' | 'ahead' | null;
+  rescuedDone?: number;
+  rescuedTotal?: number;
+  helpedDone?: number;
+  helpedTotal?: number;
+  goldDone?: number;
+  goldTotal?: number;
+  vortexFallActive?: boolean;
+  vortexFallProgress?: number;
+  vortexLayerLabel?: string | null;
+  vortexDepthM?: number;
   finished: boolean;
 }
 

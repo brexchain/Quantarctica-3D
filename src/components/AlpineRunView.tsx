@@ -34,6 +34,7 @@ import {
 } from '../data/alpineTracks';
 import { AlpineRunSceneController } from '../scene/alpineRunScene';
 import type {
+  AlpineDifficultyMode,
   AlpineStartMode,
   AlpineTelemetry,
   StationWeather,
@@ -182,9 +183,16 @@ function SwipeDismiss({
 interface AlpineRunViewProps {
   track: AlpineTrackSpec;
   startMode: AlpineStartMode;
+  difficultyMode?: AlpineDifficultyMode;
+  onChangeDifficulty?: (mode: AlpineDifficultyMode) => void;
+  routeQueue?: AlpineTrackSpec[];
+  routeIndex?: number;
+  onAdvanceRoute?: () => void;
   weatherByStation?: Record<string, StationWeather>;
   onSelectTrack: (track: AlpineTrackSpec, mode: AlpineStartMode) => void;
   onEnterStationWalk: (stationId: WalkStationId) => void;
+  onEnterBermuda?: () => void;
+  onAnomalyWarp?: (stationId: WalkStationId, stationLabel: string) => void;
   onOpenHub: () => void;
   onExit: () => void;
   onContextLost?: () => void;
@@ -199,9 +207,16 @@ function formatRunTime(sec: number): string {
 export function AlpineRunView({
   track,
   startMode,
+  difficultyMode = 'easy',
+  onChangeDifficulty,
+  routeQueue,
+  routeIndex = 0,
+  onAdvanceRoute,
   weatherByStation,
   onSelectTrack,
   onEnterStationWalk,
+  onEnterBermuda,
+  onAnomalyWarp,
   onOpenHub,
   onExit,
   onContextLost,
@@ -254,7 +269,8 @@ export function AlpineRunView({
     trackId: track.id,
     motionState: startMode === 'wingsuit' ? 'wingsuit' : 'skiing',
     camMode: 'chase',
-    speedKmh: startMode === 'wingsuit' ? 155 : 94,
+    difficultyMode,
+    speedKmh: startMode === 'wingsuit' ? 155 : difficultyMode === 'easy' ? 72 : 94,
     verticalSpeedMs: -4,
     aglM: startMode === 'wingsuit' ? 38 : 0,
     cliffProximityM: 22,
@@ -316,7 +332,10 @@ export function AlpineRunView({
         setTelemetry(tel);
       },
       onContextLost,
+      onEnterBermuda,
+      onAnomalyWarp,
     });
+    ctrl.setDifficultyMode(difficultyMode);
     controllerRef.current = ctrl;
 
     return () => {
@@ -327,6 +346,10 @@ export function AlpineRunView({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track.id, startMode, runNonce]);
+
+  useEffect(() => {
+    controllerRef.current?.setDifficultyMode(difficultyMode);
+  }, [difficultyMode, track.id, startMode, runNonce]);
 
   useEffect(() => {
     controllerRef.current?.setLiveWeather(stationWeather);
@@ -664,6 +687,12 @@ export function AlpineRunView({
       } else if ((e.key === ' ' || k === 'f') && !e.repeat) {
         e.preventDefault();
         controllerRef.current?.toggleWingsuitOrJump();
+      } else if (k === 'q' && !e.repeat) {
+        e.preventDefault();
+        controllerRef.current?.sideJump(-1);
+      } else if (k === 'e' && !e.repeat) {
+        e.preventDefault();
+        controllerRef.current?.sideJump(1);
       } else if (k === 'c' && !e.repeat) {
         controllerRef.current?.cycleCameraMode();
       } else if (k === 'r' && !e.repeat) {
@@ -765,6 +794,11 @@ export function AlpineRunView({
                   <span className="text-[9.5px] font-mono uppercase tracking-wider text-sky-300 font-semibold">
                     {track.codename}
                   </span>
+                  {routeQueue && routeQueue.length > 1 && (
+                    <span className="text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/45 whitespace-nowrap">
+                      Stop {routeIndex + 1}/{routeQueue.length}
+                    </span>
+                  )}
                   <span className="hidden sm:inline text-[10px] text-slate-400">·</span>
                   <span className="hidden sm:inline text-[10px] text-slate-300 truncate">
                     {track.stationName}
@@ -843,6 +877,38 @@ export function AlpineRunView({
 
           {/* Right: Quick Controls */}
           <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 flex-wrap justify-end max-w-[52vw] sm:max-w-none">
+            {onChangeDifficulty && (
+              <div
+                className="flex items-center rounded-xl bg-black/62 border border-white/15 p-0.5 text-[10px] sm:text-[11px] font-mono font-bold"
+                role="group"
+                aria-label="Ski difficulty mode"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeDifficulty('easy')}
+                  title="Easy Mode: slower speed, gentle steering, glowing safe lane guide & obstacle warnings"
+                  className={`px-2 py-1 rounded-lg cursor-pointer transition-colors ${
+                    difficultyMode === 'easy'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Easy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeDifficulty('normal')}
+                  title="Normal Mode: full manual carving & faster downhill speed"
+                  className={`px-2 py-1 rounded-lg cursor-pointer transition-colors ${
+                    difficultyMode === 'normal'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Normal
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={handleToggleTilt}
@@ -1013,18 +1079,77 @@ export function AlpineRunView({
         </button>
       )}
 
-      {/* TOP-EDGE MESSAGES ONLY (strictly pinned above the clear middle viewport band!) */}
-      {!telemetry.finished && (visibleCallout || visibleWildlife || visibleFact) && (
+      {/* COMPACT MISSION TASK TRACKER PILL (Top-Left below header, never occludes center) */}
+      {!telemetry.finished && telemetry.tasksTotal !== undefined && telemetry.tasksTotal > 0 && telemetry.activeTaskLabel && (
+        <div
+          className={`fixed ${
+            topMenuOpen ? 'top-[62px] sm:top-[70px]' : 'top-9'
+          } left-2.5 sm:left-3.5 z-10 pointer-events-none inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-black/62 border text-[10px] sm:text-[11px] font-mono shadow-lg ${
+            telemetry.activeTaskKind === 'rescue'
+              ? 'border-rose-400/65 text-rose-100'
+              : telemetry.activeTaskKind === 'help'
+                ? 'border-sky-400/65 text-sky-100'
+                : telemetry.activeTaskKind === 'gold'
+                  ? 'border-amber-400/65 text-amber-100'
+                  : 'border-emerald-400/65 text-emerald-100'
+          }`}
+        >
+          <span className="font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/10">
+            {telemetry.activeTaskKind === 'rescue'
+              ? 'RESCUE'
+              : telemetry.activeTaskKind === 'help'
+                ? 'HELP'
+                : telemetry.activeTaskKind === 'gold'
+                  ? 'GOLD'
+                  : 'DONE'}
+          </span>
+          <span className="font-semibold truncate max-w-[140px] sm:max-w-[200px]">
+            {telemetry.activeTaskLabel}
+          </span>
+          {telemetry.activeTaskDistM !== null && telemetry.activeTaskDistM !== undefined && (
+            <span className="tabular-nums opacity-85">
+              {telemetry.activeTaskSide === 'left'
+                ? '← '
+                : telemetry.activeTaskSide === 'right'
+                  ? '→ '
+                  : '↑ '}
+              {telemetry.activeTaskDistM}m
+            </span>
+          )}
+          <span className="text-[9.5px] opacity-75 pl-1 border-l border-white/15">
+            {telemetry.tasksDone ?? 0}/{telemetry.tasksTotal}
+          </span>
+        </div>
+      )}
+
+      {/* TOP-EDGE MESSAGES & EASY-MODE OBSTACLE GUIDE (pinned cleanly below header, zero backdrop-blur) */}
+      {!telemetry.finished &&
+        ((difficultyMode === 'easy' && telemetry.hazardWarning) ||
+          visibleCallout ||
+          visibleWildlife ||
+          visibleFact) && (
         <div
           className={`fixed ${
             topMenuOpen ? 'top-[62px] sm:top-[72px]' : 'top-9'
-          } inset-x-2 z-20 pointer-events-none flex flex-col items-center gap-1 max-h-[18vh] overflow-hidden`}
+          } inset-x-2 z-20 pointer-events-none flex flex-col items-center gap-1 max-h-[22vh] overflow-hidden`}
         >
+          {difficultyMode === 'easy' && telemetry.hazardWarning && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-950/88 border border-emerald-400/70 text-emerald-100 text-[10.5px] sm:text-xs font-mono font-semibold shadow-lg max-w-[88vw] sm:max-w-lg">
+              {telemetry.hazardWarning.includes('Anomaly') ? (
+                <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+              ) : telemetry.hazardWarning.includes('Crevasse') ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              ) : (
+                <Compass className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              )}
+              <span className="truncate">{telemetry.hazardWarning}</span>
+            </div>
+          )}
           {visibleCallout && (
             <SwipeDismiss
               onDismiss={() => setDismissedCallout(visibleCallout)}
               direction="horizontal-or-up"
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/62 backdrop-blur-md border border-sky-400/50 text-sky-100 font-[Oxanium] text-[10.5px] sm:text-xs font-bold tracking-wider uppercase shadow-lg"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/72 border border-sky-400/50 text-sky-100 font-[Oxanium] text-[10.5px] sm:text-xs font-bold tracking-wider uppercase shadow-lg"
             >
               <span>{visibleCallout}</span>
               <button
@@ -1041,12 +1166,22 @@ export function AlpineRunView({
             <SwipeDismiss
               onDismiss={() => setDismissedFactTitle(visibleFact.title)}
               direction="horizontal-or-up"
-              className={`max-w-[88vw] sm:max-w-md px-2.5 py-1.5 rounded-xl backdrop-blur-md border shadow-xl text-left ${
-                visibleFact.kind === 'easter-egg'
-                  ? 'bg-emerald-950/88 border-emerald-400/60 text-emerald-100'
-                  : visibleFact.kind === 'penguin'
-                    ? 'bg-rose-950/88 border-amber-400/65 text-amber-100'
-                    : 'bg-sky-950/90 border-rose-400/65 text-sky-100'
+              className={`max-w-[88vw] sm:max-w-md px-2.5 py-1.5 rounded-xl border shadow-xl text-left ${
+                visibleFact.kind === 'anomaly'
+                  ? 'bg-purple-950/92 border-cyan-400/75 text-cyan-100'
+                  : visibleFact.kind === 'easter-egg' || visibleFact.kind === 'gold'
+                    ? 'bg-amber-950/90 border-amber-400/65 text-amber-100'
+                    : visibleFact.kind === 'rescue'
+                      ? 'bg-rose-950/90 border-rose-400/70 text-rose-100'
+                      : visibleFact.kind === 'help'
+                        ? 'bg-sky-950/90 border-sky-400/70 text-sky-100'
+                        : visibleFact.kind === 'penguin-air'
+                          ? 'bg-orange-950/92 border-orange-400/75 text-orange-100'
+                          : visibleFact.kind === 'trap'
+                            ? 'bg-yellow-950/92 border-yellow-400/75 text-yellow-100'
+                            : visibleFact.kind === 'penguin'
+                              ? 'bg-rose-950/88 border-amber-400/65 text-amber-100'
+                              : 'bg-sky-950/90 border-rose-400/65 text-sky-100'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
@@ -1232,6 +1367,32 @@ export function AlpineRunView({
             <ArrowLeft className="w-7 h-7" />
             <span className="text-[9px] font-mono uppercase tracking-wider opacity-85">Left</span>
           </button>
+
+          {/* BOTTOM LEFT: QUICK SIDE-HOP BUTTONS */}
+          <div className="fixed bottom-[90px] sm:bottom-[96px] left-3 z-20 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                audioRef.current?.ensureStarted();
+                controllerRef.current?.sideJump(-1);
+              }}
+              title="Side Jump Left (Q or A+Space)"
+              className="touch-none select-none px-2.5 py-2 rounded-xl bg-black/55 hover:bg-sky-500/35 border border-sky-400/45 text-sky-100 text-[10.5px] sm:text-xs font-semibold cursor-pointer active:scale-95 transition-all"
+            >
+              ↖ Hop <span className="hidden sm:inline">(Q)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                audioRef.current?.ensureStarted();
+                controllerRef.current?.sideJump(1);
+              }}
+              title="Side Jump Right (E or D+Space)"
+              className="touch-none select-none px-2.5 py-2 rounded-xl bg-black/55 hover:bg-sky-500/35 border border-sky-400/45 text-sky-100 text-[10.5px] sm:text-xs font-semibold cursor-pointer active:scale-95 transition-all"
+            >
+              Hop ↗ <span className="hidden sm:inline">(E)</span>
+            </button>
+          </div>
 
           {/* BOTTOM RIGHT: ACTION BUTTONS (above right thumb pad) */}
           <div className="fixed bottom-[90px] sm:bottom-[96px] right-3 z-20 flex items-center gap-1.5 sm:gap-2">
@@ -1458,9 +1619,43 @@ export function AlpineRunView({
 
           {tiltStatus !== 'active' && tiltStatus !== 'needs-permission' && tiltStatus !== 'denied' && controlsOpen && !visibleStory && (
             <div className="hidden lg:block text-[10px] font-mono text-slate-300/80 bg-black/45 px-2.5 py-1 rounded-lg border border-white/10">
-              A/D Carve · W/S Dive/Flare · Space/F Wingsuit · H Hide HUD · C Cam · R Restart
+              A/D Carve · Q/E Side Hop · A/D+Space Side Jump · W/S Dive/Flare · Space/F Suit · C Cam · R Restart
             </div>
           )}
+        </div>
+      )}
+
+      {/* 3-SECOND VORTEX FREEFALL OVERLAY (Ice Shaft -> Dirt/Bedrock -> Bermuda Triangle) */}
+      {telemetry.vortexFallActive && (
+        <div className="fixed inset-0 z-40 pointer-events-none flex flex-col items-center justify-between py-10 px-4">
+          <div className="px-4 py-2 rounded-xl bg-slate-950/80 border border-teal-300/70 shadow-2xl text-center">
+            <div className="text-[10px] font-mono uppercase tracking-[0.22em] text-teal-300">
+              Vortex Anomaly · Antarctica → Atlantic
+            </div>
+            <div className="font-[Oxanium] text-lg sm:text-2xl font-bold text-white tracking-wider mt-0.5">
+              {telemetry.vortexLayerLabel || 'FALLING THROUGH ICE SHAFT'}
+            </div>
+          </div>
+
+          <div className="w-full max-w-sm rounded-xl bg-slate-950/82 border border-sky-300/50 p-3 shadow-2xl">
+            <div className="flex items-center justify-between text-xs font-mono mb-1.5">
+              <span className="text-sky-200">DEPTH</span>
+              <span className="font-[Oxanium] text-base font-bold text-teal-300 tabular-nums">
+                -{telemetry.vortexDepthM ?? 0} m
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-sky-400 via-amber-500 to-teal-300 transition-all duration-75"
+                style={{ width: `${Math.round((telemetry.vortexFallProgress ?? 0) * 100)}%` }}
+              />
+            </div>
+            <div className="mt-1.5 flex justify-between text-[9.5px] font-mono text-slate-300 uppercase">
+              <span>Ice</span>
+              <span>Dirt & Rock</span>
+              <span className="text-teal-300">Bermuda</span>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1470,11 +1665,16 @@ export function AlpineRunView({
           <div className="w-full max-w-lg rounded-2xl bg-[#081222]/96 border border-sky-400/45 p-5 sm:p-6 shadow-2xl text-slate-100">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <CountryFlag country={track.country} size="sm" />
                   <span className="text-[11px] font-mono uppercase tracking-wider text-sky-300">
                     {track.codename} · Arrival
                   </span>
+                  {routeQueue && routeQueue.length > 1 && (
+                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/45">
+                      Tour Stop {routeIndex + 1} / {routeQueue.length}
+                    </span>
+                  )}
                 </div>
                 <h2 className="text-xl font-bold text-white mt-1">
                   Touchdown at {track.stationName}!
@@ -1550,7 +1750,21 @@ export function AlpineRunView({
 
             {/* Action Buttons */}
             <div className="mt-5 flex flex-col sm:flex-row gap-2">
-              {nextTrack ? (
+              {routeQueue && routeIndex + 1 < routeQueue.length && onAdvanceRoute ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRunNonce((n) => n + 1);
+                    onAdvanceRoute();
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs shadow-lg cursor-pointer transition-all active:scale-95"
+                >
+                  <span>
+                    Next Stop ({routeIndex + 2}/{routeQueue.length}): {routeQueue[routeIndex + 1].stationName}
+                  </span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              ) : nextTrack ? (
                 <button
                   type="button"
                   onClick={() => {

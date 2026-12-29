@@ -25,6 +25,16 @@ export interface CachedTerrainGrid {
   gravityAnomalyMGal: Float32Array;
 }
 
+let cachedTerrainGrid: CachedTerrainGrid | null = null;
+
+export function getCachedTerrainGrid(res = GRID_RES): CachedTerrainGrid {
+  if (cachedTerrainGrid && cachedTerrainGrid.res === res) {
+    return cachedTerrainGrid;
+  }
+  cachedTerrainGrid = buildTerrainGrid(res);
+  return cachedTerrainGrid;
+}
+
 export function buildTerrainGrid(res = GRID_RES): CachedTerrainGrid {
   const count = res * res;
   const grid: CachedTerrainGrid = {
@@ -187,12 +197,36 @@ const INFRAGREEN_ICE_RAMP: Array<[number, RGB]> = [
  * adding geological strata, alpine ridge micro-detail, sastrugi snow ripples,
  * and ocean floor fracture texture so terrain never looks like smooth clay!
  */
+const cachedDetailArrays = new Map<
+  string,
+  { normData: Uint8Array; roughData: Uint8Array; res: number }
+>();
+
 export function createTerrainDetailMaps(
   grid: CachedTerrainGrid,
   isBedrockLayer: boolean,
   maxAnisotropy: number
 ): { normalMap: THREE.DataTexture; roughnessMap: THREE.DataTexture } {
   const res = grid.res;
+  const cacheKey = `${res}|${isBedrockLayer ? 'bed' : 'ice'}`;
+  const cached = cachedDetailArrays.get(cacheKey);
+  if (cached) {
+    const normalMap = new THREE.DataTexture(cached.normData, res, res, THREE.RGBAFormat);
+    normalMap.flipY = false;
+    normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+    normalMap.magFilter = THREE.LinearFilter;
+    normalMap.generateMipmaps = true;
+    normalMap.anisotropy = Math.min(8, maxAnisotropy);
+    normalMap.needsUpdate = true;
+
+    const roughnessMap = new THREE.DataTexture(cached.roughData, res, res, THREE.RGBAFormat);
+    roughnessMap.flipY = false;
+    roughnessMap.minFilter = THREE.LinearFilter;
+    roughnessMap.magFilter = THREE.LinearFilter;
+    roughnessMap.needsUpdate = true;
+    return { normalMap, roughnessMap };
+  }
+
   const normData = new Uint8Array(res * res * 4);
   const roughData = new Uint8Array(res * res * 4);
   const elevArr = isBedrockLayer ? grid.bedrockM : grid.iceSurfaceM;
@@ -265,6 +299,8 @@ export function createTerrainDetailMaps(
       roughData[p + 3] = 255;
     }
   }
+
+  cachedDetailArrays.set(cacheKey, { normData, roughData, res });
 
   const normalMap = new THREE.DataTexture(normData, res, res, THREE.RGBAFormat);
   normalMap.flipY = false;

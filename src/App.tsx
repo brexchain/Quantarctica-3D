@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { AlpineHubModal } from './components/AlpineHubModal';
 import { AlpineRunView } from './components/AlpineRunView';
+import { BermudaTriangleView } from './components/BermudaTriangleView';
 import { ContinentElevation3DModal } from './components/ContinentElevation3DModal';
 import { ControlDock } from './components/ControlDock';
 import { CountryFlag } from './components/CountryFlag';
@@ -75,6 +76,7 @@ import {
   requestAppFullscreen,
 } from './utils/fullscreen';
 import type {
+  AlpineDifficultyMode,
   AlpineStartMode,
   AppViewMode,
   CameraPreset,
@@ -248,6 +250,7 @@ export default function App() {
   const [sunriseConfig, setSunriseConfig] = useState<SunriseSpinConfig>(INITIAL_SUNRISE_CONFIG);
   const [glassConfig, setGlassConfig] = useState<GlassGlobeConfig>(INITIAL_GLASS_CONFIG);
   const [walkStationId, setWalkStationId] = useState<WalkStationId>('troll');
+  const [walkReturnToSki, setWalkReturnToSki] = useState<AlpineTrackSpec | null>(null);
   const [storyOpen, setStoryOpen] = useState(false);
   const [liveCamsOpen, setLiveCamsOpen] = useState(false);
   const [wildlifeCitation, setWildlifeCitation] = useState<WildlifeIncident | null>(null);
@@ -265,6 +268,16 @@ export default function App() {
   const [weatherByStation, setWeatherByStation] = useState<Record<string, StationWeather>>({});
   const [weatherSource, setWeatherSource] = useState<'loading' | 'live' | 'climatology'>('loading');
   const [contextLost, setContextLost] = useState(false);
+  const [readySurfaceModes, setReadySurfaceModes] = useState<Record<string, boolean>>({
+    topography: true,
+    bedrock: false,
+    gravity: false,
+    velocity: false,
+    temperature: false,
+    infragreen: false,
+  });
+  const [surfaceShowcaseActive, setSurfaceShowcaseActive] = useState(false);
+  const showcaseCancelledRef = useRef(false);
   const latestConfigRef = useRef<SceneConfig>(INITIAL_CONFIG);
   const prevBaseModeRef = useRef<SceneConfig['baseMode']>('topography');
   const infraHudRef = useRef<InfragreenAtlasHudHandle | null>(null);
@@ -272,6 +285,9 @@ export default function App() {
   const [alpineHubOpen, setAlpineHubOpen] = useState(false);
   const [activeAlpineTrack, setActiveAlpineTrack] = useState<AlpineTrackSpec>(ALPINE_TRACKS[0]);
   const [activeAlpineStartMode, setActiveAlpineStartMode] = useState<AlpineStartMode>('ski');
+  const [alpineDifficulty, setAlpineDifficulty] = useState<AlpineDifficultyMode>('easy');
+  const [alpineRouteQueue, setAlpineRouteQueue] = useState<AlpineTrackSpec[]>([ALPINE_TRACKS[0]]);
+  const [alpineRouteIndex, setAlpineRouteIndex] = useState<number>(0);
   const [contextMenu, setContextMenu] = useState<AtlasContextMenuPayload | null>(null);
   const [tourActive, setTourActive] = useState(false);
   const [tourStepIndex, setTourStepIndex] = useState(0);
@@ -377,19 +393,22 @@ export default function App() {
     selectedStationRef.current = selectedFeature?.kind === 'station' ? selectedFeature.id : null;
   }, [selectedFeature]);
 
-  // At load, start in Topography view and after 3 seconds smoothly fade away to Bedrock view
+  // At load: show Topography, then fade once to Bedrock (skip cycling extra heavy surfaces for fast load)
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setConfig((prev) => {
-        if (prev.baseMode !== 'topography') return prev;
-        return {
-          ...prev,
-          baseMode: 'bedrock',
-        };
-      });
+    const t = window.setTimeout(() => {
+      if (showcaseCancelledRef.current || viewModeRef.current !== 'atlas' || vehicleActiveRef.current) {
+        return;
+      }
+      setConfig((prev) => ({
+        ...prev,
+        baseMode: 'bedrock',
+      }));
+      setSurfaceShowcaseActive(false);
     }, 3000);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(t);
+    };
   }, []);
 
   // Keep fullscreen state synced with native Fullscreen API and auto-enter wide mode on phone rotation
@@ -498,6 +517,9 @@ export default function App() {
       onInfragreenHud: (hud) => infraHudRef.current?.update(hud),
       onContextMenu: (payload) => setContextMenu(payload),
       onContextLost: () => setContextLost(true),
+      onSurfacePreloaded: (mode) => {
+        setReadySurfaceModes((prev) => (prev[mode] ? prev : { ...prev, [mode]: true }));
+      },
     });
     controllerRef.current = controller;
     if (Object.keys(weatherByStation).length > 0) {
@@ -650,6 +672,10 @@ export default function App() {
   }, []);
 
   const handleUpdateConfig = useCallback((patch: Partial<SceneConfig>) => {
+    if (patch.baseMode !== undefined) {
+      showcaseCancelledRef.current = true;
+      setSurfaceShowcaseActive(false);
+    }
     setConfig((prev) => {
       const next = { ...prev, ...patch };
       if (typeof patch.month === 'number' && typeof patch.dayOfYear !== 'number') {
@@ -687,52 +713,80 @@ export default function App() {
               ? sunriseConfig.dayOfYear
               : config.dayOfYear,
     }));
-    setViewMode('glass-globe');
-  }, [viewMode, config.dayOfYear, globeConfig.dayOfYear, orbitalConfig.dayOfYear, sunriseConfig.dayOfYear]);
+    startTransition({
+      title: 'Glass Globe Optics',
+      subtitle: 'REFRACTIVE POLAR MODEL',
+      badge: 'SIMULATION VIEW',
+      icon: 'atlas',
+      pendingAction: () => setViewMode('glass-globe'),
+    });
+  }, [viewMode, config.dayOfYear, globeConfig.dayOfYear, orbitalConfig.dayOfYear, sunriseConfig.dayOfYear, startTransition]);
 
   const handleOpenSunrise = useCallback(() => {
-    setViewMode('sunrise');
-  }, []);
+    startTransition({
+      title: 'Sunrise & Earth Spin',
+      subtitle: 'SOLAR ELEVATION LAB',
+      badge: 'SIMULATION VIEW',
+      icon: 'atlas',
+      pendingAction: () => setViewMode('sunrise'),
+    });
+  }, [startTransition]);
 
   const handleOpenGlobe = useCallback(() => {
-    setGlobeConfig((prev) => ({
-      ...prev,
-      dayOfYear:
-        viewMode === 'orbital'
-          ? orbitalConfig.dayOfYear
-          : viewMode === 'sunrise'
-            ? sunriseConfig.dayOfYear
-            : config.dayOfYear,
-      utcHour:
-        viewMode === 'orbital'
-          ? orbitalConfig.utcHour
-          : viewMode === 'sunrise'
-            ? sunriseConfig.utcHour
-            : config.utcHour,
-    }));
-    setViewMode('globe');
-  }, [viewMode, config.dayOfYear, config.utcHour, orbitalConfig.dayOfYear, orbitalConfig.utcHour, sunriseConfig.dayOfYear, sunriseConfig.utcHour]);
+    startTransition({
+      title: '3D Sphere & NPC',
+      subtitle: 'PLANETARY PERSPECTIVE',
+      badge: 'SIMULATION VIEW',
+      icon: 'atlas',
+      pendingAction: () => {
+        setGlobeConfig((prev) => ({
+          ...prev,
+          dayOfYear:
+            viewMode === 'orbital'
+              ? orbitalConfig.dayOfYear
+              : viewMode === 'sunrise'
+                ? sunriseConfig.dayOfYear
+                : config.dayOfYear,
+          utcHour:
+            viewMode === 'orbital'
+              ? orbitalConfig.utcHour
+              : viewMode === 'sunrise'
+                ? sunriseConfig.utcHour
+                : config.utcHour,
+        }));
+        setViewMode('globe');
+      },
+    });
+  }, [viewMode, config.dayOfYear, config.utcHour, orbitalConfig.dayOfYear, orbitalConfig.utcHour, sunriseConfig.dayOfYear, sunriseConfig.utcHour, startTransition]);
 
   const handleOpenOrbitalLab = useCallback(() => {
-    setOrbitalConfig((prev) => ({
-      ...prev,
-      dayOfYear:
-        viewMode === 'globe'
-          ? globeConfig.dayOfYear
-          : viewMode === 'sunrise'
-            ? sunriseConfig.dayOfYear
-            : config.dayOfYear,
-      utcHour:
-        viewMode === 'globe'
-          ? globeConfig.utcHour
-          : viewMode === 'sunrise'
-            ? sunriseConfig.utcHour
-            : config.utcHour,
-      focusStationId:
-        selectedFeature?.kind === 'station' ? selectedFeature.id : prev.focusStationId,
-    }));
-    setViewMode('orbital');
-  }, [viewMode, config.dayOfYear, config.utcHour, globeConfig.dayOfYear, globeConfig.utcHour, sunriseConfig.dayOfYear, sunriseConfig.utcHour, selectedFeature]);
+    startTransition({
+      title: 'Spacetime & Orbit',
+      subtitle: 'HELIOCENTRIC MECHANICS',
+      badge: 'SIMULATION VIEW',
+      icon: 'atlas',
+      pendingAction: () => {
+        setOrbitalConfig((prev) => ({
+          ...prev,
+          dayOfYear:
+            viewMode === 'globe'
+              ? globeConfig.dayOfYear
+              : viewMode === 'sunrise'
+                ? sunriseConfig.dayOfYear
+                : config.dayOfYear,
+          utcHour:
+            viewMode === 'globe'
+              ? globeConfig.utcHour
+              : viewMode === 'sunrise'
+                ? sunriseConfig.utcHour
+                : config.utcHour,
+          focusStationId:
+            selectedFeature?.kind === 'station' ? selectedFeature.id : prev.focusStationId,
+        }));
+        setViewMode('orbital');
+      },
+    });
+  }, [viewMode, config.dayOfYear, config.utcHour, globeConfig.dayOfYear, globeConfig.utcHour, sunriseConfig.dayOfYear, sunriseConfig.utcHour, selectedFeature, startTransition]);
 
   const handleOpenAtlas = useCallback(() => {
     startTransition({
@@ -772,38 +826,60 @@ export default function App() {
     startTransition,
   ]);
 
-  const handleOpenStationWalk = useCallback((stationId?: WalkStationId) => {
-    const targetId: WalkStationId =
-      stationId ??
-      (selectedFeature?.kind === 'station'
-        ? (selectedFeature.id as WalkStationId)
-        : walkStationId);
-    const st = RESEARCH_STATIONS.find((s) => s.id === targetId);
-    const stationName = st?.name ?? 'Antarctic Research';
-    const coordsStr = st
-      ? `${Math.abs(st.lat).toFixed(2)}° S, ${Math.abs(st.lon).toFixed(2)}° ${st.lon >= 0 ? 'E' : 'W'}`
-      : undefined;
+  const handleOpenStationWalk = useCallback(
+    (stationId?: WalkStationId, fromSkiTrack?: AlpineTrackSpec | null) => {
+      const targetId: WalkStationId =
+        stationId ??
+        (selectedFeature?.kind === 'station'
+          ? (selectedFeature.id as WalkStationId)
+          : walkStationId);
+      const st = RESEARCH_STATIONS.find((s) => s.id === targetId);
+      const stationName = st?.name ?? 'Antarctic Research';
+      const coordsStr = st
+        ? `${Math.abs(st.lat).toFixed(2)}° S, ${Math.abs(st.lon).toFixed(2)}° ${st.lon >= 0 ? 'E' : 'W'}`
+        : undefined;
 
+      startTransition({
+        title: `${stationName} Station`,
+        subtitle: fromSkiTrack ? 'STATION STOP · RETURN TO SKI ANYTIME' : '1:1 SURFACE EXPLORATION',
+        coordinates: coordsStr,
+        elevationMeters: st?.elevationM,
+        badge: fromSkiTrack ? 'SKI EXPEDITION STOP' : 'STATION DEPLOYMENT',
+        icon: 'station',
+        pendingAction: () => {
+          if (vehicleActiveRef.current) {
+            setShowNavInGame(false);
+            controllerRef.current?.setVehicleActive(false);
+            setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+          }
+          setWalkReturnToSki(fromSkiTrack ?? null);
+          if (targetId) {
+            setWalkStationId(targetId);
+          }
+          setViewMode('station-walk');
+        },
+      });
+    },
+    [selectedFeature, walkStationId, startTransition]
+  );
+
+  const handleOpenBermuda = useCallback(() => {
     startTransition({
-      title: `${stationName} Station`,
-      subtitle: '1:1 SURFACE EXPLORATION',
-      coordinates: coordsStr,
-      elevationMeters: st?.elevationM,
-      badge: 'STATION DEPLOYMENT',
-      icon: 'station',
+      title: 'Bermuda Triangle Beach',
+      subtitle: 'WARP ARRIVAL · ATLANTIC',
+      coordinates: '32.30° N, 64.75° W',
+      badge: 'VORTEX EXIT',
+      icon: 'atlas',
       pendingAction: () => {
         if (vehicleActiveRef.current) {
           setShowNavInGame(false);
           controllerRef.current?.setVehicleActive(false);
           setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
         }
-        if (targetId) {
-          setWalkStationId(targetId);
-        }
-        setViewMode('station-walk');
+        setViewMode('bermuda');
       },
     });
-  }, [selectedFeature, walkStationId, startTransition]);
+  }, [startTransition]);
 
   const handleToggleLayer = useCallback((key: keyof LayerVisibility) => {
     setConfig((prev) => ({
@@ -1008,6 +1084,8 @@ export default function App() {
             controllerRef.current?.setVehicleActive(false);
             setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
           }
+          setAlpineRouteQueue([track]);
+          setAlpineRouteIndex(0);
           setActiveAlpineTrack(track);
           setActiveAlpineStartMode(mode);
           setAlpineHubOpen(false);
@@ -1017,6 +1095,94 @@ export default function App() {
     },
     [startTransition]
   );
+
+  const handleLaunchAlpineRoute = useCallback(
+    (tracks: AlpineTrackSpec[], mode: AlpineStartMode, difficulty: AlpineDifficultyMode) => {
+      const queue = tracks.length > 0 ? tracks : [ALPINE_TRACKS[0]];
+      const first = queue[0];
+      startTransition({
+        title: queue.length > 1 ? `Stop 1/${queue.length}: ${first.stationName}` : first.name,
+        subtitle:
+          queue.length > 1
+            ? `CONTINUOUS ${queue.length}-STOP EXPEDITION (${difficulty.toUpperCase()})`
+            : mode === 'ski'
+              ? `ALPINE SKI DESCENT (${difficulty.toUpperCase()})`
+              : `WINGSUIT CORRIDOR (${difficulty.toUpperCase()})`,
+        coordinates: `${first.sectorLabel} • ${(first.lengthM / 1000).toFixed(1)} km • -${first.verticalDropM}m drop`,
+        elevationMeters: first.summitElevM,
+        badge: queue.length > 1 ? 'MULTI-STOP RUN' : mode === 'ski' ? 'ALPINE SKI' : 'WINGSUIT',
+        icon: 'alpine',
+        pendingAction: () => {
+          if (vehicleActiveRef.current) {
+            setShowNavInGame(false);
+            controllerRef.current?.setVehicleActive(false);
+            setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+          }
+          setAlpineDifficulty(difficulty);
+          setAlpineRouteQueue(queue);
+          setAlpineRouteIndex(0);
+          setActiveAlpineTrack(first);
+          setActiveAlpineStartMode(mode);
+          setAlpineHubOpen(false);
+          setViewMode('alpine-run');
+        },
+      });
+    },
+    [startTransition]
+  );
+
+  const handleAdvanceAlpineRoute = useCallback(() => {
+    const nextIdx = alpineRouteIndex + 1;
+    const nextTrack = alpineRouteQueue[nextIdx];
+    if (!nextTrack) return;
+    startTransition({
+      title: `Stop ${nextIdx + 1}/${alpineRouteQueue.length}: ${nextTrack.stationName}`,
+      subtitle: nextTrack.name,
+      coordinates: `${nextTrack.sectorLabel} • ${(nextTrack.lengthM / 1000).toFixed(1)} km • -${nextTrack.verticalDropM}m drop`,
+      elevationMeters: nextTrack.summitElevM,
+      badge: 'NEXT ROUTE STOP',
+      icon: 'alpine',
+      pendingAction: () => {
+        setAlpineRouteIndex(nextIdx);
+        setActiveAlpineTrack(nextTrack);
+        setViewMode('alpine-run');
+      },
+    });
+  }, [alpineRouteIndex, alpineRouteQueue, startTransition]);
+
+  const handleAnomalyWarp = useCallback(
+    (stationId: WalkStationId, stationLabel: string) => {
+      startTransition({
+        title: stationLabel,
+        subtitle: 'ICE ANOMALY WARP · RETURN TO SKI ANYTIME',
+        badge: 'QUANTUM RIFT',
+        icon: 'station',
+        pendingAction: () => {
+          setWalkReturnToSki(activeAlpineTrack);
+          setWalkStationId(stationId);
+          setAlpineHubOpen(false);
+          setViewMode('station-walk');
+        },
+      });
+    },
+    [activeAlpineTrack, startTransition]
+  );
+
+  const handleReturnToSki = useCallback(() => {
+    const target = walkReturnToSki ?? activeAlpineTrack;
+    startTransition({
+      title: target.name,
+      subtitle: 'RETURNING TO ALPINE SKI',
+      coordinates: `${target.sectorLabel} • ${(target.lengthM / 1000).toFixed(1)} km • -${target.verticalDropM}m drop`,
+      elevationMeters: target.summitElevM,
+      badge: 'ALPINE SKI',
+      icon: 'alpine',
+      pendingAction: () => {
+        setActiveAlpineTrack(target);
+        setViewMode('alpine-run');
+      },
+    });
+  }, [activeAlpineTrack, startTransition, walkReturnToSki]);
 
   const issueWalkTourCommand = useCallback((cmd: Omit<WalkTourCommand, 'nonce'>) => {
     tourNonceRef.current += 1;
@@ -1346,6 +1512,9 @@ export default function App() {
           onDriveSnowcat={(lat, lon) => handleDeployVehicleAt('snowcat', lat, lon)}
           onFlyTwinOtter={(lat, lon) => handleDeployVehicleAt('twin-otter', lat, lon)}
           onLaunchAlpineTrack={handleLaunchAlpineTrack}
+          returnToSkiTrack={walkReturnToSki}
+          onReturnToSki={handleReturnToSki}
+          onOpenSkiHub={() => setAlpineHubOpen(true)}
           weatherByStation={weatherByStation}
           tourCommand={walkTourCommand}
           onStartTour={handleStartTour}
@@ -1356,11 +1525,24 @@ export default function App() {
         <AlpineRunView
           track={activeAlpineTrack}
           startMode={activeAlpineStartMode}
+          difficultyMode={alpineDifficulty}
+          onChangeDifficulty={setAlpineDifficulty}
+          routeQueue={alpineRouteQueue}
+          routeIndex={alpineRouteIndex}
+          onAdvanceRoute={handleAdvanceAlpineRoute}
           weatherByStation={weatherByStation}
           onSelectTrack={handleLaunchAlpineTrack}
-          onEnterStationWalk={(stId) => handleOpenStationWalk(stId)}
+          onEnterStationWalk={(stId) => handleOpenStationWalk(stId, activeAlpineTrack)}
+          onEnterBermuda={handleOpenBermuda}
+          onAnomalyWarp={handleAnomalyWarp}
           onOpenHub={() => setAlpineHubOpen(true)}
           onExit={handleOpenAtlas}
+          onContextLost={() => setContextLost(true)}
+        />
+      ) : viewMode === 'bermuda' ? (
+        <BermudaTriangleView
+          onBackToSki={() => handleLaunchAlpineTrack(activeAlpineTrack, 'ski')}
+          onExitAtlas={handleOpenAtlas}
           onContextLost={() => setContextLost(true)}
         />
       ) : (
@@ -1672,6 +1854,18 @@ export default function App() {
                 <Footprints className="w-3 h-3 shrink-0" />
                 <span className="sm:hidden">Walk</span>
                 <span className="hidden sm:inline">Station Walk</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenBermuda}
+                className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'bermuda'
+                    ? 'bg-teal-400 text-slate-950 font-semibold'
+                    : 'text-teal-200 hover:text-white'
+                }`}
+              >
+                <Compass className="w-3 h-3 shrink-0" />
+                <span>Bermuda</span>
               </button>
             </nav>
           </div>
@@ -2110,6 +2304,8 @@ export default function App() {
               activeTab={activeTab}
               collapsed={dockCollapsed}
               isFullscreen={isFullscreen}
+              readySurfaceModes={readySurfaceModes}
+              surfaceShowcaseActive={surfaceShowcaseActive}
               onTabChange={setActiveTab}
               onToggleCollapse={() => setDockCollapsed((p) => !p)}
               onToggleFullscreen={handleToggleFullscreen}
@@ -2150,7 +2346,10 @@ export default function App() {
       <AlpineHubModal
         open={alpineHubOpen}
         onClose={() => setAlpineHubOpen(false)}
+        difficultyMode={alpineDifficulty}
+        onChangeDifficulty={setAlpineDifficulty}
         onLaunchTrack={handleLaunchAlpineTrack}
+        onLaunchRoute={handleLaunchAlpineRoute}
       />
 
       <TourOverlay

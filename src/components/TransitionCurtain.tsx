@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Compass, Crosshair, MapPin, Mountain, Radio } from 'lucide-react';
 
 export interface TransitionCurtainProps {
@@ -26,40 +26,58 @@ export function TransitionCurtain({
 }: TransitionCurtainProps) {
   // Phase state: 'idle' | 'swoop-in' | 'swap' | 'swoop-out'
   const [phase, setPhase] = useState<'idle' | 'swoop-in' | 'swap' | 'swoop-out'>('idle');
+  const timersRef = useRef<number[]>([]);
+  const rafsRef = useRef<number[]>([]);
+  const onMidpointRef = useRef(onMidpoint);
+  const onFinishedRef = useRef(onFinished);
+
+  onMidpointRef.current = onMidpoint;
+  onFinishedRef.current = onFinished;
 
   useEffect(() => {
+    const clearScheduled = () => {
+      for (const id of timersRef.current) window.clearTimeout(id);
+      timersRef.current = [];
+      for (const id of rafsRef.current) cancelAnimationFrame(id);
+      rafsRef.current = [];
+    };
+
     if (!active) {
-      if (phase !== 'idle') {
-        setPhase('idle');
-      }
+      clearScheduled();
+      setPhase('idle');
       return;
     }
 
-    // Step 1: Start swoop-in
+    clearScheduled();
     setPhase('swoop-in');
 
-    // Step 2: At 220ms, trigger midpoint (scene switch)
-    const midTimer = setTimeout(() => {
+    // Step 1: Cover viewport briefly, then swap the active 3D view
+    const midTimer = window.setTimeout(() => {
       setPhase('swap');
-      onMidpoint?.();
+      onMidpointRef.current?.();
 
-      // Step 3: Hold 120ms for canvas/scene mount, then start swoop-out
-      const outTimer = setTimeout(() => {
-        setPhase('swoop-out');
+      // Step 2: Wait for two animation frames AFTER the synchronous mount finishes
+      // so the incoming WebGL canvas has actually painted before revealing it (zero black flash).
+      const raf1 = requestAnimationFrame(() => {
+        const raf2 = requestAnimationFrame(() => {
+          const settleTimer = window.setTimeout(() => {
+            setPhase('swoop-out');
 
-        // Step 4: After swoop-out finish (260ms), report finished and reset to idle
-        const finishTimer = setTimeout(() => {
-          setPhase('idle');
-          onFinished?.();
-        }, 260);
+            const finishTimer = window.setTimeout(() => {
+              setPhase('idle');
+              onFinishedRef.current?.();
+            }, 220);
+            timersRef.current.push(finishTimer);
+          }, 40);
+          timersRef.current.push(settleTimer);
+        });
+        rafsRef.current.push(raf2);
+      });
+      rafsRef.current.push(raf1);
+    }, 150);
+    timersRef.current.push(midTimer);
 
-        return () => clearTimeout(finishTimer);
-      }, 120);
-
-      return () => clearTimeout(outTimer);
-    }, 220);
-
-    return () => clearTimeout(midTimer);
+    return clearScheduled;
   }, [active]);
 
   if (phase === 'idle' && !active) {
@@ -70,11 +88,11 @@ export function TransitionCurtain({
 
   return (
     <div
-      className={`fixed inset-0 z-[9999] flex items-center justify-center pointer-events-auto transition-all duration-250 ease-out ${
-        isOpaque ? 'opacity-100 backdrop-blur-md' : 'opacity-0 backdrop-blur-none pointer-events-none'
+      className={`fixed inset-0 z-[9999] flex items-center justify-center transition-opacity duration-200 ease-out ${
+        isOpaque ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
       }`}
       style={{
-        background: 'radial-gradient(ellipse at center, rgba(8, 18, 36, 0.94) 0%, rgba(3, 7, 18, 0.98) 100%)',
+        background: 'radial-gradient(ellipse at center, rgba(8, 18, 36, 0.96) 0%, rgba(3, 7, 18, 0.99) 100%)',
       }}
     >
       {/* Subtle polar grid lines background */}
@@ -89,8 +107,8 @@ export function TransitionCurtain({
 
       {/* Speed swooping radial lines */}
       <div
-        className={`absolute inset-0 pointer-events-none transition-transform duration-300 ease-out ${
-          phase === 'swoop-in' ? 'scale-110 opacity-70' : 'scale-95 opacity-20'
+        className={`absolute inset-0 pointer-events-none transition-transform duration-200 ease-out ${
+          phase === 'swoop-in' ? 'scale-105 opacity-60' : 'scale-95 opacity-15'
         }`}
         style={{
           background: 'radial-gradient(circle at center, transparent 35%, rgba(14, 165, 233, 0.12) 65%, rgba(6, 182, 212, 0.25) 100%)',
@@ -99,30 +117,29 @@ export function TransitionCurtain({
 
       {/* Center Mission Transit Card */}
       <div
-        className={`relative max-w-md w-11/12 mx-auto p-5 sm:p-6 rounded-2xl border border-cyan-500/30 bg-[#0a1426]/90 shadow-[0_0_50px_rgba(6,182,212,0.25)] text-center transition-all duration-250 ease-out ${
-          isOpaque ? 'scale-100 translate-y-0 opacity-100' : 'scale-90 translate-y-2 opacity-0'
+        className={`relative max-w-md w-11/12 mx-auto p-5 sm:p-6 rounded-2xl border border-cyan-500/30 bg-[#0a1426]/95 shadow-[0_0_50px_rgba(6,182,212,0.25)] text-center transition-all duration-200 ease-out ${
+          isOpaque ? 'scale-100 translate-y-0 opacity-100' : 'scale-95 translate-y-1 opacity-0'
         }`}
       >
         {/* Animated Reticle Icon */}
         <div className="relative w-14 h-14 mx-auto mb-3 flex items-center justify-center">
-          <div className="absolute inset-0 rounded-full border border-cyan-400/30 animate-ping opacity-60" />
-          <div className="absolute inset-1 rounded-full border border-dashed border-cyan-400/50 animate-[spin_10s_linear_infinite]" />
+          <div className="absolute inset-0 rounded-full border border-dashed border-cyan-400/50 animate-[spin_10s_linear_infinite]" />
           <div className="relative w-10 h-10 rounded-full bg-cyan-950/80 border border-cyan-400 flex items-center justify-center text-cyan-300 shadow-[0_0_15px_rgba(6,182,212,0.6)]">
             {icon === 'station' ? (
-              <MapPin className="w-5 h-5 text-cyan-300 animate-pulse" />
+              <MapPin className="w-5 h-5 text-cyan-300" />
             ) : icon === 'alpine' ? (
-              <Mountain className="w-5 h-5 text-emerald-300 animate-pulse" />
+              <Mountain className="w-5 h-5 text-emerald-300" />
             ) : icon === 'atlas' ? (
-              <Compass className="w-5 h-5 text-sky-300 animate-pulse" />
+              <Compass className="w-5 h-5 text-sky-300" />
             ) : (
-              <Crosshair className="w-5 h-5 text-cyan-300 animate-pulse" />
+              <Crosshair className="w-5 h-5 text-cyan-300" />
             )}
           </div>
         </div>
 
         {/* Badge */}
         <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-950/90 border border-cyan-500/40 text-[10px] font-mono tracking-widest text-cyan-300 uppercase mb-2">
-          <Radio className="w-2.5 h-2.5 text-cyan-400 animate-pulse" />
+          <Radio className="w-2.5 h-2.5 text-cyan-400" />
           {badge}
         </div>
 
@@ -151,11 +168,11 @@ export function TransitionCurtain({
         {/* Hi-tech calibration bar */}
         <div className="mt-4 pt-3 border-t border-cyan-500/20">
           <div className="flex items-center justify-between text-[9px] font-mono text-cyan-400/70 mb-1">
-            <span>SYNCHRONIZING TOPOGRAPHY</span>
-            <span>1:1 RESOLVED</span>
+            <span>SYNCHRONIZING VIEWPORT</span>
+            <span>READY</span>
           </div>
           <div className="w-full h-1.5 rounded-full bg-slate-900 border border-cyan-500/30 overflow-hidden relative">
-            <div className="h-full bg-gradient-to-r from-cyan-500 via-sky-300 to-emerald-400 rounded-full animate-[pulse_1s_ease-in-out_infinite] w-full" />
+            <div className="h-full bg-gradient-to-r from-cyan-500 via-sky-300 to-emerald-400 rounded-full w-full" />
           </div>
         </div>
       </div>
