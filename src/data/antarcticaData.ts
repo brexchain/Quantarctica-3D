@@ -1362,7 +1362,7 @@ export const WILDLIFE_SITES: WildlifeSiteInfo[] = [
   { id: 'marguerite-seals', name: 'Marguerite Bay Haul-out', animal: 'seal', animalLabel: 'Weddell Seal', species: 'Weddell Seals', lat: -67.85, lon: -68.9, populationNote: 'Seasonal breeding haul-outs along fast-ice cracks' },
 
   // Whales (Southern Ocean)
-  { id: 'gerlache-whales', name: 'Gerlache Strait', animal: 'whale', animalLabel: 'Humpback Whale', species: 'Humpback Whales (Megaptera novaeangliae)', lat: -64.45, lon: -62.25, populationNote: 'Peak austral summer krill-feeding corridor along the Peninsula' },
+  { id: 'gerlache-whales', name: 'Gerlache Strait', animal: 'whale', animalLabel: 'Humpback Whale', species: 'Humpback Whales (Megaptera novaeangliae)', lat: -64.18, lon: -62.88, populationNote: 'Peak austral summer krill-feeding corridor in open water along the Peninsula' },
   { id: 'ross-blue-whale', name: 'Ross Sea Shelf Break', animal: 'whale', animalLabel: 'Blue Whale', species: 'Antarctic Blue Whale (Balaenoptera musculus)', lat: -71.2, lon: 175.8, populationNote: 'Summer feeding waters near rich Antarctic krill upwelling' },
   { id: 'weddell-whales', name: 'Scotia–Weddell Front', animal: 'whale', animalLabel: 'Blue Whale', species: 'Antarctic Blue & Fin Whales', lat: -64.8, lon: -39.5, populationNote: 'Major migratory baleen whale foraging zone' },
 
@@ -1401,6 +1401,9 @@ export const PLACE_LABELS: PlaceLabel[] = [
   { id: 'amundsen', text: 'AMUNDSEN SEA', lat: -69.5, lon: -108.0, tier: 'sea' },
   { id: 'bellings', text: 'BELLINGSHAUSEN SEA', lat: -67.0, lon: -82.0, tier: 'sea' },
   { id: 'drake', text: 'DRAKE PASSAGE', lat: -58.5, lon: -66.0, tier: 'sea' },
+  { id: 'deception-island', text: 'Deception Island', lat: -62.976, lon: -60.675, tier: 'feature' },
+  { id: 'mcmurdo-erebus', text: 'McMurdo & Erebus', lat: -77.849, lon: 166.669, tier: 'feature' },
+  { id: 'vostok-hotspot', text: 'Lake Vostok', lat: -77.5, lon: 106.85, tier: 'feature' },
 ];
 
 /**

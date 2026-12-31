@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ALPINE_TRACKS } from '../data/alpineTracks';
 import {
-  ANTARCTICA_COAST_XZ,
   ICE_SHELVES,
   RESEARCH_STATIONS,
   sampleTerrain,
@@ -156,7 +155,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-export const DEFAULT_RELIEF_EXAGGERATION = 3.0;
+export const DEFAULT_RELIEF_EXAGGERATION = 1.0;
 export const MAX_RELIEF_EXAGGERATION = 10.0;
 export const CONTINENT_VIEW_ZOOM_M = 640;
 export const FULL_ANTARCTICA_ZOOM_M = 12800;
@@ -173,22 +172,22 @@ const CONTINENT_MOUNTAIN_CHAINS: ContinentMountainChain[] = (() => {
   const toXZ = (coords: Array<[number, number]>) => coords.map(([lat, lon]) => latLonToXZ(lat, lon));
   return [
     {
-      // Transantarctic Mountains: heroic continuous backbone right across the middle of Antarctica
+      // Transantarctic Mountains: dramatic backbone pulled gently inland from Terra Nova Bay coast
       pts: toXZ([
-        [-71.2, 169.5],
-        [-73.6, 164.5],
-        [-75.9, 160.8],
-        [-78.0, 161.2],
-        [-80.3, 157.8],
+        [-71.8, 168.4],
+        [-74.0, 162.6],
+        [-76.1, 159.4],
+        [-78.1, 160.2],
+        [-80.3, 157.4],
         [-82.8, 160.5],
         [-84.7, 171.0],
         [-85.9, -162.0],
         [-85.2, -135.0],
         [-83.8, -60.0],
       ]),
-      width: 0.44,
-      heightM: 1220,
-      sharpness: 1.45,
+      width: 0.56,
+      heightM: 640,
+      sharpness: 1.5,
     },
     {
       // Ellsworth Mountains & Vinson Massif
@@ -197,9 +196,9 @@ const CONTINENT_MOUNTAIN_CHAINS: ContinentMountainChain[] = (() => {
         [-78.5, -85.6],
         [-79.9, -83.2],
       ]),
-      width: 0.34,
-      heightM: 1380,
-      sharpness: 1.75,
+      width: 0.42,
+      heightM: 760,
+      sharpness: 1.65,
     },
     {
       // Gamburtsev Highland Divide (central East Antarctica crest)
@@ -209,8 +208,8 @@ const CONTINENT_MOUNTAIN_CHAINS: ContinentMountainChain[] = (() => {
         [-82.3, 69.5],
         [-84.0, 62.0],
       ]),
-      width: 0.62,
-      heightM: 880,
+      width: 0.72,
+      heightM: 540,
       sharpness: 1.35,
     },
     {
@@ -221,8 +220,8 @@ const CONTINENT_MOUNTAIN_CHAINS: ContinentMountainChain[] = (() => {
         [-72.0, 16.5],
         [-72.3, 25.0],
       ]),
-      width: 0.42,
-      heightM: 940,
+      width: 0.48,
+      heightM: 580,
       sharpness: 1.5,
     },
     {
@@ -233,9 +232,9 @@ const CONTINENT_MOUNTAIN_CHAINS: ContinentMountainChain[] = (() => {
         [-69.0, -66.5],
         [-72.0, -70.0],
       ]),
-      width: 0.34,
-      heightM: 1020,
-      sharpness: 1.6,
+      width: 0.42,
+      heightM: 620,
+      sharpness: 1.55,
     },
     {
       // Prince Charles Mountains flanking Amery Ice Shelf
@@ -244,8 +243,8 @@ const CONTINENT_MOUNTAIN_CHAINS: ContinentMountainChain[] = (() => {
         [-72.0, 64.8],
         [-73.6, 65.8],
       ]),
-      width: 0.36,
-      heightM: 760,
+      width: 0.44,
+      heightM: 480,
       sharpness: 1.4,
     },
     {
@@ -254,9 +253,9 @@ const CONTINENT_MOUNTAIN_CHAINS: ContinentMountainChain[] = (() => {
         [-77.48, 166.95],
         [-77.62, 167.45],
       ]),
-      width: 0.24,
-      heightM: 980,
-      sharpness: 1.85,
+      width: 0.28,
+      heightM: 620,
+      sharpness: 1.75,
     },
   ];
 })();
@@ -314,26 +313,27 @@ function computeContinentHeightRaw(px: number, pz: number): {
   if (!s.isLand && !s.isIceShelf) {
     rawM = (s.bathymetryM / 6800) * 1120;
   } else if (s.isIceShelf) {
-    // Crisp tabular floating Ice Shelf barrier standing clearly above sea level
-    rawM = 92 + (Math.max(40, s.iceSurfaceM) - 44) * 1.15;
+    // Clean floating tabular Ice Shelf standing modestly above sea level
+    rawM = 48 + Math.max(0, s.iceSurfaceM - 40) * 0.65;
   } else {
-    const coastWallLift = s.isIsland ? 52 : 128 * smoothstep(0.0, 0.14, s.coastSignedDist);
-    // Remove hard binary outcrop jump from sampleTerrain by blending against broad smooth ice plateau
+    const inlandFade = smoothstep(0.0, 0.28, s.coastSignedDist);
+    const coastWallLift = s.isIsland ? 34 : 58 * smoothstep(0.0, 0.16, s.coastSignedDist);
+    // Remove hard binary outcrop jump by blending against smooth ice plateau
     const baseIceM = s.isRockOutcrop
-      ? Math.min(s.iceSurfaceM, Math.max(420, s.iceSurfaceM - 220))
+      ? Math.min(s.iceSurfaceM, Math.max(320, s.iceSurfaceM - 200))
       : s.iceSurfaceM;
     const { liftM, ridgeMask } = sampleContinentMountainLift(px, pz);
     const broadRelief =
-      (fbm2D(px * 1.35 + 2.4, pz * 1.35 - 1.9) - 0.5) * 125 +
-      (ridged2D(px * 2.4 - 0.8, pz * 2.4 + 3.2) - 0.35) * 95 * smoothstep(0.04, 0.4, s.coastSignedDist);
+      (fbm2D(px * 1.35 + 2.4, pz * 1.35 - 1.9) - 0.5) * 82 +
+      (ridged2D(px * 2.4 - 0.8, pz * 2.4 + 3.2) - 0.35) * 64 * smoothstep(0.06, 0.42, s.coastSignedDist);
     const poleSoft = smoothstep(0.05, 0.45, Math.hypot(px, pz));
     rawM =
-      (Math.min(4350, baseIceM) / 4200) * 1220 +
+      (Math.min(4350, baseIceM) / 4200) * 980 * (0.28 + 0.72 * inlandFade) +
       coastWallLift +
-      liftM * (0.65 + 0.35 * poleSoft) +
-      broadRelief * poleSoft;
+      liftM * (0.22 + 0.78 * inlandFade) * (0.68 + 0.32 * poleSoft) +
+      broadRelief * poleSoft * (0.3 + 0.7 * inlandFade);
     const bedrockExpose = smoothstep(-320, 120, s.bedrockM - s.iceSurfaceM);
-    rockExposure = Math.max(ridgeMask * 0.92, bedrockExpose * 0.72, s.isIsland ? 0.35 : 0);
+    rockExposure = Math.max(ridgeMask * 0.92, bedrockExpose * 0.72, s.isIsland ? 0.38 : 0);
   }
   return {
     rawM,
@@ -407,9 +407,9 @@ function getContinentAtlasBaseGrid(): ContinentAtlasBaseGrid {
     rawM[ia] = poleHeight;
   }
 
-  // Light 2-pass domain-aware smoothing: eliminates any single-vertex needle spikes while keeping coastlines sharp
+  // 3-pass smoothing across interior AND gentle coastal slope transition (prevents giant razor-cliff triangles at bays!)
   const tmpRaw = new Float32Array(vertCount);
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 3; pass++) {
     tmpRaw.set(rawM);
     for (let ir = 1; ir < radialSteps; ir++) {
       const isCenterNear = ir <= 4;
@@ -424,14 +424,14 @@ function getContinentAtlasBaseGrid(): ContinentAtlasBaseGrid {
           ir * rowStride + iaPrev,
           ir * rowStride + iaNext,
         ];
-        let sum = rawM[i] * (isCenterNear ? 1.5 : 2.6);
-        let wSum = isCenterNear ? 1.5 : 2.6;
+        let sum = rawM[i] * (isCenterNear ? 1.5 : 2.1);
+        let wSum = isCenterNear ? 1.5 : 2.1;
         for (let k = 0; k < 4; k++) {
           const ni = neighbors[k];
-          if ((flags[ni] & 3) === fCenter) {
-            sum += rawM[ni];
-            wSum += 1.0;
-          }
+          const sameDomain = (flags[ni] & 3) === fCenter;
+          const w = sameDomain ? 1.0 : 0.24;
+          sum += rawM[ni] * w;
+          wSum += w;
         }
         tmpRaw[i] = sum / wSum;
       }
@@ -604,7 +604,7 @@ export function terrainHeightAt(
 ): number {
   const exag = Math.max(1.0, Math.min(MAX_RELIEF_EXAGGERATION, reliefExaggeration));
   const localScale = 0.52 + exag * 0.48; // 1x -> 1.0, 2.5x -> 1.72, 10x -> 5.32
-  const macroScale = exag * 0.72;        // Scales both high Antarctic escarpments & ocean seabed troughs
+  const macroScale = (bp.biome === 'coastal-island' ? 0.34 : 0.52) * exag; // Natural coastal slopes at 1×, no artificial crater cliffs
 
   const dist = Math.hypot(xM, zM);
   const apronFlat = smoothstep(46, 124, dist);
@@ -859,7 +859,7 @@ export class StationWalkSceneController {
   private blueprint: WalkStationBlueprint;
   private eyePreset: WalkEyePreset = 'chase-behind';
   private showMetricGrid = true;
-  private showTriangleMesh = true;
+  private showTriangleMesh = false;
   private showNearbyBeacons = true;
   private showValleyRoutes = true;
   private showSkiFlyPaths = true;
@@ -898,6 +898,15 @@ export class StationWalkSceneController {
   private terrainSurfaceMats: THREE.MeshStandardMaterial[] = [];
   private terrainWireMats: THREE.MeshBasicMaterial[] = [];
   private terrainWireMeshes: THREE.Mesh[] = [];
+  private oceanShaderMats: THREE.ShaderMaterial[] = [];
+  private oceanUniformState = {
+    deep: new THREE.Color('#062038'),
+    mid: new THREE.Color('#0b3b5e'),
+    shallow: new THREE.Color('#19829c'),
+    fog: new THREE.Color('#c9e0f5'),
+    sunColor: new THREE.Color('#fff1d6'),
+    opacity: 0.94,
+  };
   private boxColliders: BoxCollider[] = [];
   private circleColliders: CircleCollider[] = [];
   private animatedTurbineRotors: THREE.Object3D[] = [];
@@ -1225,6 +1234,7 @@ export class StationWalkSceneController {
     this.terrainSurfaceMats = [];
     this.terrainWireMats = [];
     this.terrainWireMeshes = [];
+    this.oceanShaderMats = [];
     this.boxColliders = [];
     this.circleColliders = [];
     this.animatedTurbineRotors = [];
@@ -1446,6 +1456,152 @@ export class StationWalkSceneController {
     }
     this.terrainShaderUniforms.uGlintStrength.value =
       preset === 'blizzard' ? 0.15 : preset === 'polar-night' ? 0.35 : preset === 'alpenglow' ? 1.15 : 1.0;
+
+    if (preset === 'alpenglow') {
+      this.oceanUniformState.deep.set('#0a1b36');
+      this.oceanUniformState.mid.set('#1b3c5c');
+      this.oceanUniformState.shallow.set('#3f788f');
+      this.oceanUniformState.fog.set('#e8b5a0');
+      this.oceanUniformState.sunColor.set('#ffb884');
+    } else if (preset === 'blizzard') {
+      this.oceanUniformState.deep.set('#182a3b');
+      this.oceanUniformState.mid.set('#2c4559');
+      this.oceanUniformState.shallow.set('#5c8294');
+      this.oceanUniformState.fog.set('#bac8d6');
+      this.oceanUniformState.sunColor.set('#dbeafe');
+    } else if (preset === 'polar-night') {
+      this.oceanUniformState.deep.set('#020a18');
+      this.oceanUniformState.mid.set('#061a30');
+      this.oceanUniformState.shallow.set('#0c435c');
+      this.oceanUniformState.fog.set('#0b1f38');
+      this.oceanUniformState.sunColor.set('#a5f3fc');
+    } else {
+      this.oceanUniformState.deep.set('#062038');
+      this.oceanUniformState.mid.set('#0b3b5e');
+      this.oceanUniformState.shallow.set('#19829c');
+      this.oceanUniformState.fog.set(preset === 'clear-day' ? '#d4e8fa' : '#c9e0f5');
+      this.oceanUniformState.sunColor.set('#fff4dc');
+    }
+    this.syncOceanMaterials();
+  }
+
+  private syncOceanMaterials(): void {
+    const uState = this.oceanUniformState;
+    for (const mat of this.oceanShaderMats) {
+      mat.uniforms.uDeepColor.value.copy(uState.deep);
+      mat.uniforms.uMidColor.value.copy(uState.mid);
+      mat.uniforms.uShallowColor.value.copy(uState.shallow);
+      mat.uniforms.uFogColor.value.copy(uState.fog);
+      mat.uniforms.uSunColor.value.copy(uState.sunColor);
+      mat.uniforms.uSunDir.value.copy(this.sunDirVec);
+      mat.uniforms.uOpacity.value = uState.opacity;
+    }
+  }
+
+  private createWalkOceanShaderMaterial(waveScale: number, fogNear: number, fogFar: number): THREE.ShaderMaterial {
+    const mat = this.trackMat(
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: true,
+        uniforms: {
+          uTime: { value: 0 },
+          uWaveScale: { value: waveScale },
+          uDeepColor: { value: this.oceanUniformState.deep.clone() },
+          uMidColor: { value: this.oceanUniformState.mid.clone() },
+          uShallowColor: { value: this.oceanUniformState.shallow.clone() },
+          uFoamColor: { value: new THREE.Color('#e6f4fa') },
+          uFogColor: { value: this.oceanUniformState.fog.clone() },
+          uFogNear: { value: fogNear },
+          uFogFar: { value: fogFar },
+          uSunDir: { value: this.sunDirVec.clone() },
+          uSunColor: { value: this.oceanUniformState.sunColor.clone() },
+          uOpacity: { value: this.oceanUniformState.opacity },
+        },
+        vertexShader: `
+          uniform float uTime;
+          uniform float uWaveScale;
+          attribute float aShore;
+          varying vec3 vWorldPos;
+          varying float vShore;
+          void main() {
+            vShore = aShore;
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            float f = uWaveScale;
+            wp.y += sin(wp.x * f + uTime * 1.1) * (1.2 / max(f * 35.0, 0.25))
+                  + cos(wp.z * f * 1.15 - uTime * 0.85) * (0.9 / max(f * 35.0, 0.25));
+            vWorldPos = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform float uWaveScale;
+          uniform vec3 uDeepColor;
+          uniform vec3 uMidColor;
+          uniform vec3 uShallowColor;
+          uniform vec3 uFoamColor;
+          uniform vec3 uFogColor;
+          uniform float uFogNear;
+          uniform float uFogFar;
+          uniform vec3 uSunDir;
+          uniform vec3 uSunColor;
+          uniform float uOpacity;
+          varying vec3 vWorldPos;
+          varying float vShore;
+
+          float waveNoise(vec2 p) {
+            return sin(p.x * 1.7 + sin(p.y * 1.3 + uTime * 0.68)) * 0.5
+                 + cos(p.y * 2.1 - sin(p.x * 1.5 - uTime * 0.55)) * 0.5;
+          }
+
+          void main() {
+            vec2 wp = vWorldPos.xz;
+            float dist = length(cameraPosition - vWorldPos);
+            float f = uWaveScale * 1.6;
+
+            vec2 uv1 = wp * f + vec2(uTime * 0.14, -uTime * 0.10);
+            vec2 uv2 = wp * (f * 2.7) + vec2(-uTime * 0.22, uTime * 0.17);
+            vec2 uv3 = wp * (f * 6.4) + vec2(uTime * 0.31, uTime * 0.25);
+            float nx = waveNoise(uv1) * 0.45 + waveNoise(uv2) * 0.35 + waveNoise(uv3) * 0.20;
+            float nz = waveNoise(uv1 + vec2(3.7, 1.9)) * 0.45 + waveNoise(uv2 + vec2(7.1, 4.3)) * 0.35 + waveNoise(uv3 + vec2(2.3, 8.1)) * 0.20;
+
+            float detailFade = smoothstep(uFogFar * 0.55, uFogNear * 0.12 + 200.0, dist);
+            vec3 N = normalize(vec3(nx * (0.09 + 0.12 * detailFade), 1.0, nz * (0.09 + 0.12 * detailFade)));
+            vec3 V = normalize(cameraPosition - vWorldPos);
+            vec3 L = normalize(uSunDir);
+            vec3 H = normalize(L + V);
+
+            float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.3);
+            vec3 baseCol = mix(uDeepColor, uMidColor, 0.3 + 0.65 * clamp(nx * 0.5 + 0.5, 0.0, 1.0));
+
+            // Broad ocean swell bands so water reads unmistakably as open polar sea
+            float swellBand = 0.5 + 0.5 * sin(wp.x * f * 0.28 + wp.y * f * 0.19 + sin(wp.y * f * 0.12) * 2.2 + uTime * 0.22);
+            baseCol = mix(baseCol, uMidColor * 1.24, swellBand * 0.32);
+
+            // Shallow glacial turquoise water halo + subtle surf shimmer near continental coast
+            float shallowAmt = smoothstep(0.15, 0.92, vShore);
+            baseCol = mix(baseCol, uShallowColor, shallowAmt * 0.72);
+            float foamWave = 0.5 + 0.5 * sin(vShore * 22.0 - uTime * 2.4 + nx * 2.6);
+            float foam = smoothstep(0.76, 0.98, vShore) * foamWave * 0.68;
+            float crest = smoothstep(0.78, 0.98, nx * 0.5 + nz * 0.5 + 0.1) * detailFade * 0.15;
+            foam = max(foam, crest);
+
+            float specTight = pow(max(dot(N, H), 0.0), 185.0) * 1.65;
+            float specBroad = pow(max(dot(N, H), 0.0), 22.0) * 0.24;
+            vec3 skyRefl = mix(uMidColor * 1.32, uFogColor, 0.58);
+            vec3 col = mix(baseCol, skyRefl, fresnel * 0.62);
+            col += uSunColor * (specTight + specBroad);
+            col = mix(col, uFoamColor, clamp(foam, 0.0, 0.85));
+
+            float fogFactor = smoothstep(uFogNear, uFogFar, dist);
+            col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+            gl_FragColor = vec4(col, uOpacity);
+          }
+        `,
+      })
+    );
+    this.oceanShaderMats.push(mat);
+    return mat;
   }
 
   private applyPolarTerrainShader(mat: THREE.MeshStandardMaterial, isInner: boolean): void {
@@ -2231,49 +2387,22 @@ export class StationWalkSceneController {
     this.worldGroup.add(wireMesh);
     this.terrainWireMeshes.push(wireMesh);
 
-    // Tesselated Southern Ocean / coastal pack water sheet so waves, depth & ice-wall shoreline pop clearly
-    const seaGeo = this.trackGeo(new THREE.RingGeometry(190, 26500, 144, 36));
+    // Animated deep-navy Southern Ocean shader sheet so coastal water is unmistakably ocean (never matte blue ice!)
+    const seaGeo = this.trackGeo(new THREE.RingGeometry(180, 26500, 144, 36));
     seaGeo.rotateX(-Math.PI / 2);
     const sPos = seaGeo.attributes.position as THREE.BufferAttribute;
-    const sColors = new Float32Array(sPos.count * 3);
-    const sc = new THREE.Color();
+    const sShore = new Float32Array(sPos.count);
     for (let i = 0; i < sPos.count; i++) {
       const x = sPos.getX(i);
       const z = sPos.getZ(i);
-      const wave =
-        Math.sin(x * 0.0022 + z * 0.0017) * 2.2 +
-        Math.cos(x * 0.0009 - z * 0.0024) * 1.8;
-      sPos.setY(i, wave);
-      const dist = Math.hypot(x, z);
-      const deepFactor = smoothstep(700, 16000, dist);
-      sc.setRGB(
-        0.04 + (1 - deepFactor) * 0.06,
-        0.24 + (1 - deepFactor) * 0.30,
-        0.54 + (1 - deepFactor) * 0.28
-      );
-      sColors[i * 3] = sc.r;
-      sColors[i * 3 + 1] = sc.g;
-      sColors[i * 3 + 2] = sc.b;
+      const { landMask } = sampleRegionalTopo(bp, x, z);
+      sShore[i] = smoothstep(0.02, 0.72, landMask);
     }
-    seaGeo.setAttribute('color', new THREE.BufferAttribute(sColors, 3));
-    seaGeo.computeVertexNormals();
-    const seaMat = this.trackMat(
-      new THREE.MeshPhysicalMaterial({
-        vertexColors: true,
-        roughness: 0.16,
-        metalness: 0.18,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.12,
-        transparent: true,
-        opacity: 0.34,
-        flatShading: true,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
+    seaGeo.setAttribute('aShore', new THREE.BufferAttribute(sShore, 1));
+    const seaMat = this.createWalkOceanShaderMaterial(0.0022, this.currentVisibilityNear, this.currentVisibilityFar);
     const seaMesh = new THREE.Mesh(seaGeo, seaMat);
     seaMesh.position.y = seaY;
-    seaMesh.renderOrder = 2;
+    seaMesh.renderOrder = 1;
     this.worldGroup.add(seaMesh);
 
     const seaWireMat = this.trackMat(
@@ -2281,17 +2410,20 @@ export class StationWalkSceneController {
         color: 0x38bdf8,
         wireframe: true,
         transparent: true,
-        opacity: 0.28,
+        opacity: 0.16,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
       })
     );
+    this.terrainWireMats.push(seaWireMat);
     const seaWireMesh = new THREE.Mesh(seaGeo, seaWireMat);
     seaWireMesh.position.y = seaY + 0.6;
-    seaWireMesh.renderOrder = 3;
+    seaWireMesh.visible = this.showTriangleMesh;
+    seaWireMesh.renderOrder = 2;
     this.worldGroup.add(seaWireMesh);
+    this.terrainWireMeshes.push(seaWireMesh);
   }
 
   private polarToContinentXZ(
@@ -2382,42 +2514,24 @@ export class StationWalkSceneController {
         const [x0, z0] = this.polarToContinentXZ(bp, p0[0], p0[1], stPolarX, stPolarZ);
         const [x1, z1] = this.polarToContinentXZ(bp, p1[0], p1[1], stPolarX, stPolarZ);
 
-        // Serrated natural glacial cliff overhang & vertical keel (capped to coastal ice escarpment)
-        const cliffNoise0 = 0.88 + 0.24 * hash2D(i * 1.7, isShelf ? 4 : 1);
-        const cliffNoise1 = 0.88 + 0.24 * hash2D((i + 1) * 1.7, isShelf ? 4 : 1);
-        const topRaw0 = isShelf
-          ? 92 + (shelfElevM - 44) * 1.15
-          : Math.min(480, Math.max(135, computeContinentHeightRaw(p0[0] - nx * 0.05, p0[1] - nz * 0.05).rawM));
-        const topRaw1 = isShelf
-          ? 92 + (shelfElevM - 44) * 1.15
-          : Math.min(480, Math.max(135, computeContinentHeightRaw(p1[0] - nx * 0.05, p1[1] - nz * 0.05).rawM));
-
-        const yTop0 =
-          Math.max(seaLevelY + 52 * exagScale, (topRaw0 - refRawM) * exagScale) +
-          (cliffNoise0 - 1) * 20 * exagScale;
-        const yTop1 =
-          Math.max(seaLevelY + 52 * exagScale, (topRaw1 - refRawM) * exagScale) +
-          (cliffNoise1 - 1) * 20 * exagScale;
-        const yBot = seaLevelY - 42 * exagScale;
-
-        const outOffX = nx * CONTINENT_SCALE_M * 0.028;
-        const outOffZ = nz * CONTINENT_SCALE_M * 0.028;
+        // Crisp vertical floating ice-shelf front anchored directly at true shelf polygon edge (no seaward normal twist!)
+        const topRaw = 48 + Math.max(0, shelfElevM - 40) * 0.65;
+        const yTop = seaLevelY + Math.max(10, Math.min(34, (topRaw - 0) * exagScale * 1.15));
+        const yBot = seaLevelY - 12 * exagScale;
 
         const base = wallPos.length / 3;
-        // Bottom row (slightly seaward ice keel) + Top row (sheer sunlit glacier crest)
         wallPos.push(
-          x0 + outOffX, yBot, z0 + outOffZ,
-          x1 + outOffX, yBot, z1 + outOffZ,
-          x0, yTop0, z0,
-          x1, yTop1, z1
+          x0, yBot, z0,
+          x1, yBot, z1,
+          x0, yTop, z0,
+          x1, yTop, z1
         );
 
-        const shadeTop = isShelf ? 1.0 : 0.96;
         wallCol.push(
           cBot.r, cBot.g, cBot.b,
           cBot.r, cBot.g, cBot.b,
-          cTop.r * shadeTop, cTop.g * shadeTop, cTop.b,
-          cMid.r * 0.55 + cTop.r * 0.45, cMid.g * 0.55 + cTop.g * 0.45, cTop.b
+          cTop.r, cTop.g, cTop.b,
+          cMid.r * 0.45 + cTop.r * 0.55, cMid.g * 0.45 + cTop.g * 0.55, cTop.b
         );
 
         wallIdx.push(
@@ -2425,11 +2539,11 @@ export class StationWalkSceneController {
           base + 1, base + 3, base + 2
         );
 
-        crestPts.push(new THREE.Vector3(x0, yTop0 + 4, z0), new THREE.Vector3(x1, yTop1 + 4, z1));
+        crestPts.push(new THREE.Vector3(x0, yTop + 1.5, z0), new THREE.Vector3(x1, yTop + 1.5, z1));
       }
     };
 
-    appendWallRibbon(ANTARCTICA_COAST_XZ, false);
+    // Only build calving fronts for real floating ice shelves (prevents twisted ribbon walls on concave rocky bays like Terra Nova Bay!)
     for (let s = 0; s < ICE_SHELVES.length; s++) {
       appendWallRibbon(ICE_SHELVES[s].poly, true, ICE_SHELVES[s].elevationM);
     }
@@ -2488,9 +2602,9 @@ export class StationWalkSceneController {
       rockExposure,
       flags,
     } = baseGrid;
-    const refRawM = sampleAtlasGridRawM(baseGrid, stPolarX, stPolarZ);
-    // Balanced relief aspect ratio: heroic Transantarctic/Ellsworth peaks without towering vertical soup-bowl walls
-    const exagScale = 0.28 + this.reliefExaggeration * 0.22;
+    const refRawM = Math.max(0, sampleAtlasGridRawM(baseGrid, stPolarX, stPolarZ));
+    // Natural aspect ratio at 1× (no giant coastal cliffs!) scaling smoothly up to 10×
+    const exagScale = 0.15 + this.reliefExaggeration * 0.11;
     const seaLevelY = (0 - refRawM) * exagScale;
 
     // 1. Cached High-Resolution Polar Atlas Antarctica & Southern Ocean Bathymetry (73,728 triangles!)
@@ -2603,14 +2717,13 @@ export class StationWalkSceneController {
     // 2. Vertical Extruded Antarctic Ice Wall & Great Ice Shelf Barrier Cliffs (clearly visible 3D cliff facets!)
     this.buildAntarcticIceWalls(bp, stPolarX, stPolarZ, refRawM, exagScale, seaLevelY);
 
-    // 3. Tesselated Shimmering Southern Ocean Water Surface at Sea Level (clearly distinct blue water over bathymetry)
+    // 3. Animated Deep-Navy Southern Ocean Shader (unmistakable polar sea contrasting crisply with white ice & dark rock)
     const [poleLocalX, poleLocalZ] = this.polarToContinentXZ(bp, 0, 0, stPolarX, stPolarZ);
     const oceanRadSteps = 84;
-    const oceanAngSteps = 168; // ~28,224 faceted shimmering water triangles
+    const oceanAngSteps = 168;
     const oPos: number[] = [];
-    const oCol: number[] = [];
+    const oShore: number[] = [];
     const oIdx: number[] = [];
-    const oc = new THREE.Color();
     for (let ir = 0; ir <= oceanRadSteps; ir++) {
       const rn = ir / oceanRadSteps;
       const rp = maxPolarR * Math.pow(rn, 1.05);
@@ -2619,19 +2732,9 @@ export class StationWalkSceneController {
         const px = Math.sin(th) * rp;
         const pz = -Math.cos(th) * rp;
         const [lx, lz] = this.polarToContinentXZ(bp, px, pz, stPolarX, stPolarZ);
-        const swell =
-          (Math.sin(px * 3.8 + pz * 2.9) * 10 + Math.cos(px * 7.2 - pz * 5.4) * 6) * exagScale;
-        oPos.push(lx, seaLevelY + swell, lz);
-
-        // Shallow continental-shelf cyan-turquoise halo fading into rich Southern Ocean sapphire
-        const coastRing = Math.max(0, 1 - Math.abs(rp - 4.4) / 2.2);
-        const outerDark = smoothstep(5.4, 9.6, rp);
-        oc.setRGB(
-          0.03 + coastRing * 0.05,
-          0.26 + coastRing * 0.24 - outerDark * 0.08,
-          0.62 + coastRing * 0.18 - outerDark * 0.12
-        );
-        oCol.push(oc.r, oc.g, oc.b);
+        oPos.push(lx, seaLevelY, lz);
+        const s = sampleTerrain(px, pz);
+        oShore.push(s.isLand || s.isIceShelf ? 1.0 : smoothstep(-1800, -80, s.bathymetryM) * 0.78);
       }
     }
     const oStride = oceanAngSteps + 1;
@@ -2646,26 +2749,11 @@ export class StationWalkSceneController {
     }
     const oceanGeo = this.trackGeo(new THREE.BufferGeometry());
     oceanGeo.setAttribute('position', new THREE.Float32BufferAttribute(oPos, 3));
-    oceanGeo.setAttribute('color', new THREE.Float32BufferAttribute(oCol, 3));
+    oceanGeo.setAttribute('aShore', new THREE.Float32BufferAttribute(oShore, 1));
     oceanGeo.setIndex(oIdx);
-    oceanGeo.computeVertexNormals();
-    const oceanMat = this.trackMat(
-      new THREE.MeshPhysicalMaterial({
-        vertexColors: true,
-        roughness: 0.14,
-        metalness: 0.18,
-        envMapIntensity: 1.28,
-        clearcoat: 0.9,
-        clearcoatRoughness: 0.1,
-        transparent: true,
-        opacity: 0.36,
-        flatShading: true,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
+    const oceanMat = this.createWalkOceanShaderMaterial(0.0014, 48000, 155000);
     const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
-    oceanMesh.renderOrder = 2;
+    oceanMesh.renderOrder = 1;
     this.continentAtlasGroup.add(oceanMesh);
 
     const oceanWireMat = this.trackMat(
@@ -2673,17 +2761,19 @@ export class StationWalkSceneController {
         color: 0x38bdf8,
         wireframe: true,
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.14,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
       })
     );
+    this.terrainWireMats.push(oceanWireMat);
     const oceanWireMesh = new THREE.Mesh(oceanGeo, oceanWireMat);
-    oceanWireMesh.visible = true;
-    oceanWireMesh.renderOrder = 3;
+    oceanWireMesh.visible = this.showTriangleMesh;
+    oceanWireMesh.renderOrder = 2;
     this.continentAtlasGroup.add(oceanWireMesh);
+    this.terrainWireMeshes.push(oceanWireMesh);
 
     // Subtle polar latitude ring at 60°S ocean boundary
     const ring60Pts: THREE.Vector3[] = [];
@@ -2736,7 +2826,8 @@ export class StationWalkSceneController {
       const st = RESEARCH_STATIONS[i];
       const [spx, spz] = latLonToXZ(st.lat, st.lon);
       const [slx, slz] = this.polarToContinentXZ(bp, spx, spz, stPolarX, stPolarZ);
-      const sy = (sampleAtlasGridRawM(baseGrid, spx, spz) - refRawM) * exagScale;
+      const rawStY = (sampleAtlasGridRawM(baseGrid, spx, spz) - refRawM) * exagScale;
+      const sy = Math.max(seaLevelY + 2.0, rawStY);
 
       const track = trackByStation.get(st.id) ?? null;
       const isCurrent = st.id === bp.id;
@@ -3639,6 +3730,12 @@ export class StationWalkSceneController {
       this.fillLight.color.set('#059669');
       this.fillLight.intensity = 0.4;
       this.renderer.toneMappingExposure = 1.12;
+      this.oceanUniformState.deep.set('#021c12');
+      this.oceanUniformState.mid.set('#064e3b');
+      this.oceanUniformState.shallow.set('#10b981');
+      this.oceanUniformState.fog.set('#092e18');
+      this.oceanUniformState.sunColor.set('#bbf7d0');
+      this.syncOceanMaterials();
     } else {
       this.applyAtmospherePresetVisuals(this.atmospherePreset);
     }
@@ -4522,9 +4619,16 @@ export class StationWalkSceneController {
     this.camera.rotation.x = this.pitchRad;
     this.camera.rotation.z = 0;
 
-    // Advance sky shader time (aurora curtains & twinkling stars)
+    // Advance sky & ocean shader time (waves, aurora curtains & twinkling stars)
     if (this.skyMat.uniforms.uTime) {
       this.skyMat.uniforms.uTime.value = elapsedSec;
+    }
+    const oNear = continentViewActive ? 48000 : this.currentVisibilityNear + this.zoomPullbackM * 8;
+    const oFar = continentViewActive ? 155000 : this.currentVisibilityFar + this.zoomPullbackM * 24;
+    for (const oMat of this.oceanShaderMats) {
+      oMat.uniforms.uTime.value = elapsedSec;
+      oMat.uniforms.uFogNear.value = oNear;
+      oMat.uniforms.uFogFar.value = oFar;
     }
 
     // Live wind-driven katabatic spindrift wrapping around camera (hidden in zoomed-out full Antarctica mode)

@@ -16,7 +16,10 @@ export type AppViewMode =
   | 'glass-globe'
   | 'station-walk'
   | 'alpine-run'
-  | 'bermuda';
+  | 'bermuda'
+  | 'deception-island'
+  | 'mcmurdo-sound'
+  | 'lake-vostok';
 
 export type AlpineStartMode = 'ski' | 'wingsuit';
 export type AlpineDifficultyMode = 'easy' | 'normal';
@@ -73,7 +76,22 @@ export interface AlpineTelemetry {
   vortexFallProgress?: number;
   vortexLayerLabel?: string | null;
   vortexDepthM?: number;
+  stopped?: boolean;
   finished: boolean;
+}
+
+export interface AlpineResumeCheckpoint {
+  trackId: string;
+  elapsedSec: number;
+  score: number;
+  proximityScore: number;
+  gatesHit: number;
+  ringsHit: number;
+  wingsuitSec: number;
+  crevasseHits: number;
+  penguinHits: number;
+  eggsFound: number;
+  difficultyMode: AlpineDifficultyMode;
 }
 
 export type WalkStationId = string;

@@ -35,6 +35,7 @@ import {
 import { AlpineRunSceneController } from '../scene/alpineRunScene';
 import type {
   AlpineDifficultyMode,
+  AlpineResumeCheckpoint,
   AlpineStartMode,
   AlpineTelemetry,
   StationWeather,
@@ -189,9 +190,10 @@ interface AlpineRunViewProps {
   routeIndex?: number;
   onAdvanceRoute?: () => void;
   weatherByStation?: Record<string, StationWeather>;
+  resumeCheckpoint?: AlpineResumeCheckpoint | null;
   onSelectTrack: (track: AlpineTrackSpec, mode: AlpineStartMode) => void;
   onEnterStationWalk: (stationId: WalkStationId) => void;
-  onEnterBermuda?: () => void;
+  onEnterBermuda?: (checkpoint: AlpineResumeCheckpoint) => void;
   onAnomalyWarp?: (stationId: WalkStationId, stationLabel: string) => void;
   onOpenHub: () => void;
   onExit: () => void;
@@ -213,6 +215,7 @@ export function AlpineRunView({
   routeIndex = 0,
   onAdvanceRoute,
   weatherByStation,
+  resumeCheckpoint,
   onSelectTrack,
   onEnterStationWalk,
   onEnterBermuda,
@@ -236,6 +239,7 @@ export function AlpineRunView({
   const [leftPressed, setLeftPressed] = useState(false);
   const [rightPressed, setRightPressed] = useState(false);
   const [tuckPressed, setTuckPressed] = useState(false);
+  const [brakePressed, setBrakePressed] = useState(false);
 
   // Fullscreen & Motion Sensor Tilt Steering
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
@@ -334,6 +338,7 @@ export function AlpineRunView({
       onContextLost,
       onEnterBermuda,
       onAnomalyWarp,
+      resumeCheckpoint: runNonce === 0 ? resumeCheckpoint : null,
     });
     ctrl.setDifficultyMode(difficultyMode);
     controllerRef.current = ctrl;
@@ -345,7 +350,7 @@ export function AlpineRunView({
       audioRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track.id, startMode, runNonce]);
+  }, [track.id, startMode, runNonce, resumeCheckpoint]);
 
   useEffect(() => {
     controllerRef.current?.setDifficultyMode(difficultyMode);
@@ -1208,6 +1213,10 @@ export function AlpineRunView({
                 </button>
               </div>
             </SwipeDismiss>
+          ) : telemetry.stopped ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-950/88 border border-sky-400/55 text-sky-200 text-[10.5px] sm:text-xs font-mono shadow-lg">
+              <span>Stopped (0 km/h) · Drag mouse to look around · Hold Tuck (W) to ski</span>
+            </div>
           ) : (
             visibleWildlife && (
               <SwipeDismiss
@@ -1396,6 +1405,38 @@ export function AlpineRunView({
 
           {/* BOTTOM RIGHT: ACTION BUTTONS (above right thumb pad) */}
           <div className="fixed bottom-[90px] sm:bottom-[96px] right-3 z-20 flex items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                audioRef.current?.ensureStarted();
+                setBrakePressed(true);
+                controllerRef.current?.setInput('brake', true);
+              }}
+              onPointerUp={() => {
+                setBrakePressed(false);
+                controllerRef.current?.setInput('brake', false);
+              }}
+              onPointerCancel={() => {
+                setBrakePressed(false);
+                controllerRef.current?.setInput('brake', false);
+              }}
+              onLostPointerCapture={() => {
+                setBrakePressed(false);
+                controllerRef.current?.setInput('brake', false);
+              }}
+              className={`touch-none select-none px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-xl backdrop-blur-md border text-[11px] sm:text-xs font-semibold cursor-pointer transition-all ${
+                brakePressed
+                  ? 'bg-sky-500/45 border-sky-300 text-white scale-95'
+                  : 'bg-black/52 hover:bg-slate-800/80 border-white/15 text-sky-200'
+              }`}
+            >
+              {telemetry.motionState === 'wingsuit' ? 'Flare' : 'Brake'}
+              <span className="hidden sm:inline"> (S)</span>
+            </button>
+
             <button
               type="button"
               onContextMenu={(e) => e.preventDefault()}

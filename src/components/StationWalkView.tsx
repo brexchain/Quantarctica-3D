@@ -197,7 +197,7 @@ export function StationWalkView({
     autoWalkActive: false,
     underDeck: false,
     infragreenActive: false,
-    triangleMeshActive: true,
+    triangleMeshActive: false,
     nearbyBeaconsActive: true,
     valleyRoutesActive: true,
     skiFlyPathsActive: true,
@@ -541,7 +541,7 @@ export function StationWalkView({
 
       {/* Prominent Return-to-Ski & Visible "What to Do Here" Action Strip */}
       {!photoMode && (
-        <div className="fixed top-[58px] sm:top-[64px] left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center gap-1.5 w-[calc(100vw-1rem)] max-w-[680px]">
+        <div className="fixed top-[58px] sm:top-[64px] left-1/2 -translate-x-1/2 lg:left-4 lg:translate-x-0 z-30 pointer-events-none flex flex-col items-center lg:items-start gap-1.5 w-[calc(100vw-1rem)] max-w-[680px] lg:w-auto">
           <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#071120]/94 border border-sky-400/55 shadow-2xl">
             {returnToSkiTrack && onReturnToSki ? (
               <button
@@ -718,9 +718,9 @@ export function StationWalkView({
         </div>
       )}
 
-      {/* Top-Right Telemetry & Compass Strip */}
+      {/* Top-Right Telemetry & Compass Strip (pushed cleanly below main header bar!) */}
       {!photoMode && (
-      <div className="fixed top-[108px] sm:top-14 lg:top-4 right-2 sm:right-5 z-20 pointer-events-none flex flex-col items-end gap-2 max-w-[calc(100vw-1rem)]">
+      <div className="fixed top-[108px] sm:top-[112px] lg:top-[64px] right-2 sm:right-4 z-20 pointer-events-none flex flex-col items-end gap-2 max-w-[calc(100vw-1rem)] lg:max-w-[540px]">
         {!telemetryOpen ? (
           <div className="pointer-events-auto flex flex-col items-end gap-1.5">
             {onExit && (
@@ -1042,7 +1042,7 @@ export function StationWalkView({
 
       {/* Embedded Live Station Cam Preview / Official Station Card */}
       {!photoMode && liveCamOpen && stationInfo && (
-        <div className="fixed top-[148px] sm:top-[118px] left-2 sm:left-5 z-20 w-[min(276px,calc(100vw-1rem))] max-h-[50vh] overflow-y-auto pointer-events-auto bg-[#09101e]/94 border border-emerald-400/45 rounded-lg p-2.5 shadow-2xl">
+        <div className="fixed top-[148px] sm:top-[118px] lg:top-[116px] left-2 sm:left-4 z-20 w-[min(276px,calc(100vw-1rem))] max-h-[50vh] overflow-y-auto pointer-events-auto bg-[#09101e]/94 border border-emerald-400/45 rounded-lg p-2.5 shadow-2xl">
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <div className="min-w-0 flex items-center gap-1.5">
               <span className="text-[11px] font-semibold text-emerald-300 truncate">
@@ -1563,7 +1563,7 @@ export function StationWalkView({
                 <span className="min-w-[36px] text-center px-1.5 py-0.5 rounded bg-slate-900 border border-cyan-400/45 text-[10px] font-mono tabular-nums font-bold text-cyan-200 whitespace-nowrap">
                   {telemetry.reliefExaggeration.toFixed(1)}×
                 </span>
-                {[1, 3, 7, 10].map((ex) => {
+                {[1, 2, 3, 7, 10].map((ex) => {
                   const active = Math.abs(telemetry.reliefExaggeration - ex) < 0.25;
                   return (
                     <button

@@ -8,8 +8,10 @@ import {
   Compass,
   Eye,
   Flag,
+  Flame,
   Footprints,
   Globe2,
+  Layers,
   LogOut,
   Map,
   Maximize2,
@@ -32,6 +34,22 @@ import { BermudaTriangleView } from './components/BermudaTriangleView';
 import { ContinentElevation3DModal } from './components/ContinentElevation3DModal';
 import { ControlDock } from './components/ControlDock';
 import { CountryFlag } from './components/CountryFlag';
+import { DeceptionIslandView } from './components/DeceptionIslandView';
+import type { DeceptionZoomOutHandoff } from './scene/deceptionIslandScene';
+import {
+  HotspotExplorerView,
+  type HotspotExplorerConfig,
+} from './components/HotspotExplorerView';
+import {
+  LakeVostokController,
+  VOSTOK_LANDMARKS,
+  VOSTOK_NEIGHBOR_STATIONS,
+} from './scene/lakeVostokScene';
+import {
+  MCMURDO_LANDMARKS,
+  MCMURDO_NEIGHBOR_STATIONS,
+  McMurdoErebusController,
+} from './scene/mcmurdoErebusScene';
 import { FpvCockpitOverlay } from './components/FpvCockpitOverlay';
 import { GlassGlobeView } from './components/GlassGlobeView';
 import {
@@ -77,6 +95,7 @@ import {
 } from './utils/fullscreen';
 import type {
   AlpineDifficultyMode,
+  AlpineResumeCheckpoint,
   AlpineStartMode,
   AppViewMode,
   CameraPreset,
@@ -237,10 +256,50 @@ const LIVE_CAM_TITLES: Record<Exclude<LiveCameraMode, 'manual'>, string> = {
   'vehicle-chase': 'Expedition Vehicle',
 };
 
+const MCMURDO_HOTSPOT_CONFIG: HotspotExplorerConfig = {
+  title: 'McMurdo Sound & Mount Erebus',
+  coordLabel: '77.85°S / 166.67°E',
+  sitesTabLabel: 'Ross Island',
+  regionLabel: '1/3 Antarctica',
+  twilightLabel: 'Volcanic Dusk',
+  completionTitle: 'Ross Island & Dry Valleys Logged',
+  completionBody:
+    'You surveyed McMurdo Station, Mount Erebus’s glowing lava lake, Scott Base, Discovery Hut, and the crimson brine of Blood Falls across the ice-free Dry Valleys.',
+  bgHex: '#132234',
+  accent: 'orange',
+  defaultLandmarkId: 'erebus',
+  defaultNeighborId: 'qinling',
+  defaultAtmosphere: 'day',
+  defaultDroneDist: 148,
+  landmarks: MCMURDO_LANDMARKS,
+  neighbors: MCMURDO_NEIGHBOR_STATIONS,
+  createController: (container, callbacks) => new McMurdoErebusController(container, callbacks),
+};
+
+const VOSTOK_HOTSPOT_CONFIG: HotspotExplorerConfig = {
+  title: 'Subglacial Lake Vostok',
+  coordLabel: '77.50°S / 106.85°E',
+  sitesTabLabel: '4 km Cutaway',
+  regionLabel: '1/3 Antarctica',
+  twilightLabel: 'Aurora Night',
+  completionTitle: '4 km Ice Core & Lake Survey Complete',
+  completionBody:
+    'You charted Vostok Station (-89.2°C), the 5G ice-core drill rig, 420,000 years of stratified glacial ice, the amber accretion boundary, and ancient liquid Lake Vostok beneath.',
+  bgHex: '#061120',
+  accent: 'cyan',
+  defaultLandmarkId: 'aurora',
+  defaultNeighborId: 'concordia',
+  defaultAtmosphere: 'twilight',
+  defaultDroneDist: 175,
+  landmarks: VOSTOK_LANDMARKS,
+  neighbors: VOSTOK_NEIGHBOR_STATIONS,
+  createController: (container, callbacks) => new LakeVostokController(container, callbacks),
+};
+
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<PolarSceneController | null>(null);
-  const placeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const placeRefs = useRef<Record<string, HTMLElement | null>>({});
   const stationRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const [viewMode, setViewMode] = useState<AppViewMode>('atlas');
@@ -251,6 +310,7 @@ export default function App() {
   const [glassConfig, setGlassConfig] = useState<GlassGlobeConfig>(INITIAL_GLASS_CONFIG);
   const [walkStationId, setWalkStationId] = useState<WalkStationId>('troll');
   const [walkReturnToSki, setWalkReturnToSki] = useState<AlpineTrackSpec | null>(null);
+  const [alpineResumeCheckpoint, setAlpineResumeCheckpoint] = useState<AlpineResumeCheckpoint | null>(null);
   const [storyOpen, setStoryOpen] = useState(false);
   const [liveCamsOpen, setLiveCamsOpen] = useState(false);
   const [wildlifeCitation, setWildlifeCitation] = useState<WildlifeIncident | null>(null);
@@ -343,6 +403,7 @@ export default function App() {
     camMode?: VehicleCameraMode;
   } | null>(null);
   const pendingAtlasCameraRef = useRef<CameraPreset | null>(null);
+  const pendingDeceptionHandoffRef = useRef<DeceptionZoomOutHandoff | null>(null);
   useEffect(() => {
     latestConfigRef.current = config;
     if (config.baseMode !== 'infragreen') {
@@ -474,9 +535,23 @@ export default function App() {
         if (!el) continue;
         if (p.visible) {
           el.style.opacity = '1';
+          const isHotspotBtn =
+            p.id === 'deception-island' ||
+            p.id === 'mcmurdo-erebus' ||
+            p.id === 'vostok-hotspot';
+          if (isHotspotBtn) {
+            el.style.pointerEvents = 'auto';
+          }
           el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
         } else {
           el.style.opacity = '0';
+          const isHotspotBtn =
+            p.id === 'deception-island' ||
+            p.id === 'mcmurdo-erebus' ||
+            p.id === 'vostok-hotspot';
+          if (isHotspotBtn) {
+            el.style.pointerEvents = 'none';
+          }
         }
       }
       for (let i = 0; i < stations.length; i++) {
@@ -529,6 +604,23 @@ export default function App() {
       const preset = pendingAtlasCameraRef.current;
       pendingAtlasCameraRef.current = null;
       controller.setCameraPreset(preset);
+    }
+    if (pendingDeceptionHandoffRef.current) {
+      const handoff = pendingDeceptionHandoffRef.current;
+      pendingDeceptionHandoffRef.current = null;
+      controller.setCameraFromLocalAngles(
+        handoff.lat,
+        handoff.lon,
+        1.26,
+        1.88,
+        handoff.localYaw,
+        handoff.localPitch
+      );
+      if (handoff.focusStationId) {
+        const feat: SelectedFeature = { kind: 'station', id: handoff.focusStationId };
+        controller.setSelectedFeature(feat);
+        setSelectedFeature(feat);
+      }
     }
     if (pendingVehicleDeployRef.current) {
       const { kind, lat, lon, camMode } = pendingVehicleDeployRef.current;
@@ -863,12 +955,34 @@ export default function App() {
     [selectedFeature, walkStationId, startTransition]
   );
 
-  const handleOpenBermuda = useCallback(() => {
+  const handleOpenBermuda = useCallback(
+    (checkpoint?: AlpineResumeCheckpoint) => {
+      startTransition({
+        title: 'Bermuda Triangle Beach',
+        subtitle: 'WARP ARRIVAL · ATLANTIC',
+        coordinates: '32.30° N, 64.75° W',
+        badge: 'VORTEX EXIT',
+        icon: 'atlas',
+        pendingAction: () => {
+          if (vehicleActiveRef.current) {
+            setShowNavInGame(false);
+            controllerRef.current?.setVehicleActive(false);
+            setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+          }
+          setAlpineResumeCheckpoint(checkpoint ?? null);
+          setViewMode('bermuda');
+        },
+      });
+    },
+    [startTransition]
+  );
+
+  const handleOpenDeceptionIsland = useCallback(() => {
     startTransition({
-      title: 'Bermuda Triangle Beach',
-      subtitle: 'WARP ARRIVAL · ATLANTIC',
-      coordinates: '32.30° N, 64.75° W',
-      badge: 'VORTEX EXIT',
+      title: 'Deception Island Caldera',
+      subtitle: 'VOLCANIC RING · SOUTH SHETLANDS',
+      coordinates: '62.97° S, 60.65° W',
+      badge: '3D CALDERA',
       icon: 'atlas',
       pendingAction: () => {
         if (vehicleActiveRef.current) {
@@ -876,10 +990,73 @@ export default function App() {
           controllerRef.current?.setVehicleActive(false);
           setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
         }
-        setViewMode('bermuda');
+        setViewMode('deception-island');
       },
     });
   }, [startTransition]);
+
+  const handleOpenMcMurdoSound = useCallback(() => {
+    startTransition({
+      title: 'McMurdo Sound & Mt. Erebus',
+      subtitle: 'ACTIVE LAVA LAKE · DRY VALLEYS · ROSS SHELF',
+      coordinates: '77.85° S, 166.67° E',
+      badge: '3D HOTSPOT',
+      icon: 'atlas',
+      pendingAction: () => {
+        if (vehicleActiveRef.current) {
+          setShowNavInGame(false);
+          controllerRef.current?.setVehicleActive(false);
+          setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+        }
+        setViewMode('mcmurdo-sound');
+      },
+    });
+  }, [startTransition]);
+
+  const handleOpenLakeVostok = useCallback(() => {
+    startTransition({
+      title: 'Subglacial Lake Vostok',
+      subtitle: '4 KM ICE CUTAWAY · AURORA · ANCIENT SEA',
+      coordinates: '77.50° S, 106.85° E',
+      badge: '4 KM CUTAWAY',
+      icon: 'atlas',
+      pendingAction: () => {
+        if (vehicleActiveRef.current) {
+          setShowNavInGame(false);
+          controllerRef.current?.setVehicleActive(false);
+          setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+        }
+        setViewMode('lake-vostok');
+      },
+    });
+  }, [startTransition]);
+
+  const handleSeamlessDeceptionToAtlas = useCallback((handoff: DeceptionZoomOutHandoff) => {
+    pendingDeceptionHandoffRef.current = handoff;
+    setConfig((prev) => ({
+      ...prev,
+      baseMode: 'topography',
+      explodeAmount: 0,
+      verticalExaggeration: 1.5,
+      liveCamera: 'manual',
+      layers: { ...prev.layers, stations: true, stationLabels: true, wildlife: true },
+    }));
+    setViewMode('atlas');
+  }, []);
+
+  const handleReturnFromBermuda = useCallback(() => {
+    startTransition({
+      title: activeAlpineTrack.name,
+      subtitle: 'BURST BACK THROUGH VORTEX · FINISH RACE',
+      coordinates: `${activeAlpineTrack.sectorLabel} • Final Stretch`,
+      elevationMeters: activeAlpineTrack.summitElevM,
+      badge: 'VORTEX RETURN',
+      icon: 'alpine',
+      pendingAction: () => {
+        setViewMode('alpine-run');
+      },
+    });
+  }, [activeAlpineTrack, startTransition]);
 
   const handleToggleLayer = useCallback((key: keyof LayerVisibility) => {
     setConfig((prev) => ({
@@ -1084,6 +1261,7 @@ export default function App() {
             controllerRef.current?.setVehicleActive(false);
             setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
           }
+          setAlpineResumeCheckpoint(null);
           setAlpineRouteQueue([track]);
           setAlpineRouteIndex(0);
           setActiveAlpineTrack(track);
@@ -1118,6 +1296,7 @@ export default function App() {
             controllerRef.current?.setVehicleActive(false);
             setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
           }
+          setAlpineResumeCheckpoint(null);
           setAlpineDifficulty(difficulty);
           setAlpineRouteQueue(queue);
           setAlpineRouteIndex(0);
@@ -1143,6 +1322,7 @@ export default function App() {
       badge: 'NEXT ROUTE STOP',
       icon: 'alpine',
       pendingAction: () => {
+        setAlpineResumeCheckpoint(null);
         setAlpineRouteIndex(nextIdx);
         setActiveAlpineTrack(nextTrack);
         setViewMode('alpine-run');
@@ -1232,6 +1412,21 @@ export default function App() {
             layers: { ...prev.layers, transect: false, africaContext: true },
           }));
           ensureAtlasCamera('oblique');
+          break;
+        case 'atlas-south-shetlands':
+          exitVehicleIfActive();
+          setViewMode('atlas');
+          setDockCollapsed(true);
+          setConfig((prev) => ({
+            ...prev,
+            baseMode: 'topography',
+            explodeAmount: 0,
+            verticalExaggeration: 1.5,
+            liveCamera: 'manual',
+            layers: { ...prev.layers, stations: true, stationLabels: true, wildlife: true },
+          }));
+          controllerRef.current?.setLiveCameraMode('manual');
+          controllerRef.current?.flyCloseToFeature(-62.65, -59.75, 1.85);
           break;
         case 'atlas-reliefs':
           exitVehicleIfActive();
@@ -1483,11 +1678,33 @@ export default function App() {
           issueWalkTourCommand({ infragreenActive: action.active });
           break;
         case 'lab-view':
-          setViewMode(action.view);
+          if (action.view === 'deception-island') {
+            handleOpenDeceptionIsland();
+          } else {
+            setViewMode(action.view);
+          }
           break;
+        case 'fly-coords': {
+          setViewMode('atlas');
+          if (action.baseMode) {
+            setConfig((prev) => ({ ...prev, baseMode: action.baseMode! }));
+          }
+          controllerRef.current?.setLiveCameraMode('manual');
+          controllerRef.current?.flyCloseToFeature(action.lat, action.lon, action.dist ?? 0.9);
+          const feat: SelectedFeature | null = action.selectStationId
+            ? { kind: 'station', id: action.selectStationId }
+            : action.selectWildlifeId
+              ? { kind: 'wildlife', id: action.selectWildlifeId }
+              : null;
+          if (feat) {
+            setSelectedFeature(feat);
+            controllerRef.current?.setSelectedFeature(feat);
+          }
+          break;
+        }
       }
     },
-    [issueWalkTourCommand]
+    [issueWalkTourCommand, handleOpenDeceptionIsland]
   );
 
   const activeStation =
@@ -1531,6 +1748,7 @@ export default function App() {
           routeIndex={alpineRouteIndex}
           onAdvanceRoute={handleAdvanceAlpineRoute}
           weatherByStation={weatherByStation}
+          resumeCheckpoint={alpineResumeCheckpoint}
           onSelectTrack={handleLaunchAlpineTrack}
           onEnterStationWalk={(stId) => handleOpenStationWalk(stId, activeAlpineTrack)}
           onEnterBermuda={handleOpenBermuda}
@@ -1541,8 +1759,49 @@ export default function App() {
         />
       ) : viewMode === 'bermuda' ? (
         <BermudaTriangleView
-          onBackToSki={() => handleLaunchAlpineTrack(activeAlpineTrack, 'ski')}
+          onBackToSki={handleReturnFromBermuda}
           onExitAtlas={handleOpenAtlas}
+          onContextLost={() => setContextLost(true)}
+          hasResumeCheckpoint={Boolean(alpineResumeCheckpoint)}
+        />
+      ) : viewMode === 'deception-island' ? (
+        <DeceptionIslandView
+          onExitAtlas={handleOpenAtlas}
+          onZoomOutToAtlas={handleSeamlessDeceptionToAtlas}
+          onOpenStationWalk={(stId) => handleOpenStationWalk(stId)}
+          onLaunchStationSki={(stId) => {
+            const direct = ALPINE_TRACKS.find((t) => t.stationId === stId);
+            handleLaunchAlpineTrack(direct ?? ALPINE_TRACKS[0], 'ski');
+          }}
+          onOpenSki={() => setAlpineHubOpen(true)}
+          onContextLost={() => setContextLost(true)}
+        />
+      ) : viewMode === 'mcmurdo-sound' ? (
+        <HotspotExplorerView
+          key="mcmurdo-sound"
+          config={MCMURDO_HOTSPOT_CONFIG}
+          onExitAtlas={handleOpenAtlas}
+          onZoomOutToAtlas={handleSeamlessDeceptionToAtlas}
+          onOpenStationWalk={(stId) => handleOpenStationWalk(stId)}
+          onLaunchStationSki={(stId) => {
+            const direct = ALPINE_TRACKS.find((t) => t.stationId === stId);
+            handleLaunchAlpineTrack(direct ?? ALPINE_TRACKS[0], 'ski');
+          }}
+          onOpenSki={() => setAlpineHubOpen(true)}
+          onContextLost={() => setContextLost(true)}
+        />
+      ) : viewMode === 'lake-vostok' ? (
+        <HotspotExplorerView
+          key="lake-vostok"
+          config={VOSTOK_HOTSPOT_CONFIG}
+          onExitAtlas={handleOpenAtlas}
+          onZoomOutToAtlas={handleSeamlessDeceptionToAtlas}
+          onOpenStationWalk={(stId) => handleOpenStationWalk(stId)}
+          onLaunchStationSki={(stId) => {
+            const direct = ALPINE_TRACKS.find((t) => t.stationId === stId);
+            handleLaunchAlpineTrack(direct ?? ALPINE_TRACKS[0], 'ski');
+          }}
+          onOpenSki={() => setAlpineHubOpen(true)}
           onContextLost={() => setContextLost(true)}
         />
       ) : (
@@ -1564,6 +1823,60 @@ export default function App() {
       {viewMode === 'atlas' && (
         <div className="fixed inset-0 z-10 pointer-events-none overflow-hidden">
           {PLACE_LABELS.map((pl) => {
+            if (pl.id === 'deception-island') {
+              return (
+                <button
+                  key={pl.id}
+                  type="button"
+                  ref={(el) => {
+                    placeRefs.current[pl.id] = el;
+                  }}
+                  onClick={handleOpenDeceptionIsland}
+                  title="Enter Deception Island 3D volcanic caldera"
+                  style={{ opacity: 0, pointerEvents: 'none', willChange: 'transform, opacity' }}
+                  className="absolute top-0 left-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#140f0a]/92 hover:bg-orange-400 hover:text-slate-950 border border-orange-400/75 text-orange-200 text-[10px] font-semibold tracking-wide whitespace-nowrap shadow-lg cursor-pointer transition-colors"
+                >
+                  <Flame className="w-3 h-3 shrink-0" />
+                  <span>{pl.text}</span>
+                </button>
+              );
+            }
+            if (pl.id === 'mcmurdo-erebus') {
+              return (
+                <button
+                  key={pl.id}
+                  type="button"
+                  ref={(el) => {
+                    placeRefs.current[pl.id] = el;
+                  }}
+                  onClick={handleOpenMcMurdoSound}
+                  title="Enter McMurdo Sound & Mount Erebus 3D hotspot"
+                  style={{ opacity: 0, pointerEvents: 'none', willChange: 'transform, opacity' }}
+                  className="absolute top-0 left-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1a0f0a]/92 hover:bg-amber-400 hover:text-slate-950 border border-amber-400/75 text-amber-200 text-[10px] font-semibold tracking-wide whitespace-nowrap shadow-lg cursor-pointer transition-colors"
+                >
+                  <Mountain className="w-3 h-3 shrink-0" />
+                  <span>{pl.text}</span>
+                </button>
+              );
+            }
+            if (pl.id === 'vostok-hotspot') {
+              return (
+                <button
+                  key={pl.id}
+                  type="button"
+                  ref={(el) => {
+                    placeRefs.current[pl.id] = el;
+                  }}
+                  onClick={handleOpenLakeVostok}
+                  title="Enter Subglacial Lake Vostok 4 km cutaway"
+                  style={{ opacity: 0, pointerEvents: 'none', willChange: 'transform, opacity' }}
+                  className="absolute top-0 left-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#071824]/92 hover:bg-cyan-400 hover:text-slate-950 border border-cyan-400/75 text-cyan-200 text-[10px] font-semibold tracking-wide whitespace-nowrap shadow-lg cursor-pointer transition-colors"
+                >
+                  <Layers className="w-3 h-3 shrink-0" />
+                  <span>{pl.text}</span>
+                </button>
+              );
+            }
             const styleClass =
               pl.tier === 'continent'
                 ? 'text-[9.5px] font-semibold tracking-[0.18em] text-slate-200/70 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]'
@@ -1787,8 +2100,8 @@ export default function App() {
                 }`}
               >
                 <Map className="w-3 h-3 shrink-0" />
-                <span className="sm:hidden">Atlas</span>
-                <span className="hidden sm:inline">Polar Atlas</span>
+                <span className="2xl:hidden">Atlas</span>
+                <span className="hidden 2xl:inline">Polar Atlas</span>
               </button>
               <button
                 type="button"
@@ -1800,8 +2113,8 @@ export default function App() {
                 }`}
               >
                 <Globe2 className="w-3 h-3 shrink-0" />
-                <span className="sm:hidden">3D Sphere</span>
-                <span className="hidden sm:inline">3D Sphere & NPC</span>
+                <span className="2xl:hidden">Sphere</span>
+                <span className="hidden 2xl:inline">3D Sphere & NPC</span>
               </button>
               <button
                 type="button"
@@ -1813,8 +2126,8 @@ export default function App() {
                 }`}
               >
                 <Orbit className="w-3 h-3 shrink-0" />
-                <span className="sm:hidden">Orbit</span>
-                <span className="hidden sm:inline">Spacetime & Orbit</span>
+                <span className="2xl:hidden">Orbit</span>
+                <span className="hidden 2xl:inline">Spacetime & Orbit</span>
               </button>
               <button
                 type="button"
@@ -1826,8 +2139,8 @@ export default function App() {
                 }`}
               >
                 <Sunrise className="w-3 h-3 shrink-0" />
-                <span className="sm:hidden">Sunrise</span>
-                <span className="hidden sm:inline">Sunrise & Spin</span>
+                <span className="2xl:hidden">Sunrise</span>
+                <span className="hidden 2xl:inline">Sunrise & Spin</span>
               </button>
               <button
                 type="button"
@@ -1839,8 +2152,8 @@ export default function App() {
                 }`}
               >
                 <Sparkles className="w-3 h-3 shrink-0" />
-                <span className="sm:hidden">Glass</span>
-                <span className="hidden sm:inline">Glass Globe</span>
+                <span className="2xl:hidden">Glass</span>
+                <span className="hidden 2xl:inline">Glass Globe</span>
               </button>
               <button
                 type="button"
@@ -1852,12 +2165,48 @@ export default function App() {
                 }`}
               >
                 <Footprints className="w-3 h-3 shrink-0" />
-                <span className="sm:hidden">Walk</span>
-                <span className="hidden sm:inline">Station Walk</span>
+                <span className="2xl:hidden">Walk</span>
+                <span className="hidden 2xl:inline">Station Walk</span>
               </button>
               <button
                 type="button"
-                onClick={handleOpenBermuda}
+                onClick={handleOpenDeceptionIsland}
+                className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'deception-island'
+                    ? 'bg-orange-400 text-slate-950 font-semibold'
+                    : 'text-orange-200 hover:text-white'
+                }`}
+              >
+                <Flame className="w-3 h-3 shrink-0" />
+                <span>Deception</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenMcMurdoSound}
+                className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'mcmurdo-sound'
+                    ? 'bg-amber-400 text-slate-950 font-semibold'
+                    : 'text-amber-200 hover:text-white'
+                }`}
+              >
+                <Mountain className="w-3 h-3 shrink-0" />
+                <span>Erebus</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenLakeVostok}
+                className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'lake-vostok'
+                    ? 'bg-cyan-400 text-slate-950 font-semibold'
+                    : 'text-cyan-200 hover:text-white'
+                }`}
+              >
+                <Layers className="w-3 h-3 shrink-0" />
+                <span>Vostok</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenBermuda()}
                 className={`flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10.5px] sm:text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
                   viewMode === 'bermuda'
                     ? 'bg-teal-400 text-slate-950 font-semibold'
@@ -2291,6 +2640,7 @@ export default function App() {
             onCloseupCoords={handleCloseupCoords}
             onEnterStationCam={handleEnterStationCam}
             onEnterStationWalk={handleOpenStationWalk}
+            onEnterDeceptionIsland={handleOpenDeceptionIsland}
             onDeploySnowcat={(lat, lon) => handleDeployVehicleAt('snowcat', lat, lon)}
             onLaunchStationSki={(stId) => {
               const direct = ALPINE_TRACKS.find((t) => t.stationId === stId);

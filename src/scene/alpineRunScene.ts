@@ -5,6 +5,7 @@ import type {
   AlpineCamMode,
   AlpineDifficultyMode,
   AlpineMotionState,
+  AlpineResumeCheckpoint,
   AlpineStartMode,
   AlpineTelemetry,
   StationWeather,
@@ -21,8 +22,9 @@ import { buildSnowcatModel, buildTwinOtterModel, type SnowcatRig, type TwinOtter
 export interface AlpineRunCallbacks {
   onTelemetry: (telemetry: AlpineTelemetry) => void;
   onContextLost?: () => void;
-  onEnterBermuda?: () => void;
+  onEnterBermuda?: (checkpoint: AlpineResumeCheckpoint) => void;
   onAnomalyWarp?: (stationId: WalkStationId, stationLabel: string) => void;
+  resumeCheckpoint?: AlpineResumeCheckpoint | null;
 }
 
 export interface AlpineInputState {
@@ -415,6 +417,10 @@ export class AlpineRunSceneController {
 
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private readonly phaseOffset: number;
+  private readonly chapterSeed: number;
+  private readonly asymLeftAmp: number;
+  private readonly asymRightAmp: number;
+  private readonly sunAzimuthRad: number;
 
   // Player & physics state
   private readonly explorer: SculptedExplorerRig;
@@ -429,15 +435,21 @@ export class AlpineRunSceneController {
   private wingsuitOpen = 0;
   private tuckAmount = 0;
   private jumpCooldown = 0;
+  private stopped = false;
   private crevasseRescueTimer = 0;
   private crevasseRescueTarget = new THREE.Vector3();
   private crevasseRescueStart = new THREE.Vector3();
 
-  // Camera spring state
+  // Camera spring & look-around state
   private readonly camPos = new THREE.Vector3();
   private readonly camLook = new THREE.Vector3();
   private camFov = 58;
   private camInitialized = false;
+  private lookYawOffset = 0;
+  private lookPitchOffset = 0;
+  private isLookDragging = false;
+  private lastLookX = 0;
+  private lastLookY = 0;
 
   // Run telemetry & gameplay state
   private elapsedSec = 0;
@@ -557,6 +569,11 @@ export class AlpineRunSceneController {
     this.audio = audio;
     this.callbacks = callbacks;
     this.phaseOffset = (track.chapter * 1.37) % (Math.PI * 2);
+    this.chapterSeed = track.chapter * 1.918;
+    // Uneven left vs right canyon heights & ridge shapes per chapter
+    this.asymLeftAmp = 0.72 + (((track.chapter * 37) % 100) / 100) * 0.76;
+    this.asymRightAmp = 0.72 + (((track.chapter * 73 + 29) % 100) / 100) * 0.76;
+    this.sunAzimuthRad = ((track.chapter * 53) % 360) * (Math.PI / 180);
 
     const isSoft = isSoftwareWebGL();
     this.isSoftwareGl = isSoft;
@@ -583,7 +600,18 @@ export class AlpineRunSceneController {
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
 
     this.scene = new THREE.Scene();
-    const pal = BIOME_PALETTES[track.biome];
+    const rawPal = BIOME_PALETTES[track.biome];
+    // Distinct per-chapter atmosphere & rock tinting so all 12 maps feel genuinely unique
+    const hueDelta = ((track.chapter - 1) % 6 - 2.5) * 0.022;
+    const pal: BiomePalette = {
+      ...rawPal,
+      skyTop: rawPal.skyTop.clone().offsetHSL(hueDelta, 0.04, ((track.chapter % 3) - 1) * 0.022),
+      skyHorizon: rawPal.skyHorizon.clone().offsetHSL(hueDelta * 0.8, 0.03, ((track.chapter % 4) - 1.5) * 0.015),
+      fogColor: rawPal.fogColor.clone().offsetHSL(hueDelta * 0.7, 0.02, 0),
+      sunColor: rawPal.sunColor.clone().offsetHSL(-hueDelta * 0.5, 0.03, 0),
+      rockPrimary: rawPal.rockPrimary.clone().offsetHSL(hueDelta * 0.5, 0.04, ((track.chapter % 3) - 1) * 0.025),
+      rockSecondary: rawPal.rockSecondary.clone().offsetHSL(-hueDelta * 0.5, 0.04, ((track.chapter % 2) - 0.5) * 0.03),
+    };
     this.basePalette = pal;
     this.baseFogDensity = track.biome === 'polar-aurora' ? 0.00145 : 0.00095;
     this.scene.fog = new THREE.FogExp2(pal.fogColor.getHex(), this.baseFogDensity);
@@ -768,13 +796,40 @@ export class AlpineRunSceneController {
     this.disposables.push(this.leftTrailGeo, this.rightTrailGeo, this.trailMat);
 
     this.resetRun(startMode);
+    if (callbacks.resumeCheckpoint && callbacks.resumeCheckpoint.trackId === track.id) {
+      this.applyResumeCheckpoint(callbacks.resumeCheckpoint);
+    }
     window.addEventListener('resize', this.handleResize);
+    this.renderer.domElement.addEventListener('pointerdown', this.handleLookPointerDown);
+    window.addEventListener('pointermove', this.handleLookPointerMove);
+    window.addEventListener('pointerup', this.handleLookPointerUp);
+    window.addEventListener('pointercancel', this.handleLookPointerUp);
     this.loop();
   }
 
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
     this.callbacks.onContextLost?.();
+  };
+
+  private handleLookPointerDown = (e: PointerEvent): void => {
+    this.isLookDragging = true;
+    this.lastLookX = e.clientX;
+    this.lastLookY = e.clientY;
+  };
+
+  private handleLookPointerMove = (e: PointerEvent): void => {
+    if (!this.isLookDragging) return;
+    const dx = e.clientX - this.lastLookX;
+    const dy = e.clientY - this.lastLookY;
+    this.lastLookX = e.clientX;
+    this.lastLookY = e.clientY;
+    this.lookYawOffset = clamp(this.lookYawOffset - dx * 0.0065, -2.9, 2.9);
+    this.lookPitchOffset = clamp(this.lookPitchOffset - dy * 0.005, -0.75, 0.9);
+  };
+
+  private handleLookPointerUp = (): void => {
+    this.isLookDragging = false;
   };
 
   private handleResize = (): void => {
@@ -927,6 +982,9 @@ export class AlpineRunSceneController {
 
     this.roll = 0;
     this.tuckAmount = 0;
+    this.stopped = false;
+    this.lookYawOffset = 0;
+    this.lookPitchOffset = 0;
     this.elapsedSec = 0;
     this.score = 0;
     this.proximityScore = 0;
@@ -1037,6 +1095,71 @@ export class AlpineRunSceneController {
     this.calloutTimer = dur;
   }
 
+  public getResumeCheckpoint(): AlpineResumeCheckpoint {
+    return {
+      trackId: this.track.id,
+      elapsedSec: this.elapsedSec,
+      score: this.score,
+      proximityScore: this.proximityScore,
+      gatesHit: this.gatesHit,
+      ringsHit: this.ringsHit,
+      wingsuitSec: this.wingsuitSec,
+      crevasseHits: this.crevasseHits,
+      penguinHits: this.penguinHits,
+      eggsFound: this.eggsFound,
+      difficultyMode: this.difficultyMode,
+    };
+  }
+
+  public applyResumeCheckpoint(cp: AlpineResumeCheckpoint): void {
+    this.difficultyMode = cp.difficultyMode;
+    this.elapsedSec = cp.elapsedSec;
+    this.score = cp.score;
+    this.proximityScore = cp.proximityScore;
+    this.gatesHit = cp.gatesHit;
+    this.ringsHit = cp.ringsHit;
+    this.wingsuitSec = cp.wingsuitSec;
+    this.crevasseHits = cp.crevasseHits;
+    this.penguinHits = cp.penguinHits;
+    this.eggsFound = cp.eggsFound;
+    this.vortexFallTimer = 0;
+    this.bermudaDispatched = true;
+    this.stopped = false;
+
+    const resumeZ = this.track.lengthM * 0.922;
+    const rx = this.centerX(resumeZ);
+    const groundY = this.terrainHeightAt(rx, resumeZ);
+    this.pos.set(rx, groundY + 11.5, resumeZ);
+    this.speedMs = 24;
+    this.yaw = Math.atan2(this.centerX(resumeZ + 25) - rx, 25);
+    this.vel.set(Math.sin(this.yaw) * this.speedMs, 11.5, Math.cos(this.yaw) * this.speedMs);
+    this.motionState = 'airborne';
+    this.wingsuitOpen = 0;
+    this.camInitialized = false;
+
+    for (const g of this.gates) {
+      if (g.z <= resumeZ) g.hit = true;
+    }
+    for (const r of this.rings) {
+      if (r.z <= resumeZ) r.hit = true;
+    }
+    for (const egg of this.easterEggs) {
+      if (egg.z <= resumeZ) {
+        egg.collected = true;
+        egg.beacon.visible = false;
+      }
+    }
+    for (const t of this.missionTasks) {
+      if (t.z <= resumeZ) {
+        t.completed = true;
+        t.beacon.visible = false;
+      }
+    }
+
+    this.spawnSnowBurst(this.pos, 32, 8.5);
+    this.triggerCallout('BURST BACK OUT OF THE VORTEX! FINISH THE RACE!', 3.2);
+  }
+
   // ==================== DETERMINISTIC ALPINE CANYON GEOMETRY ====================
 
   public centerX(z: number): number {
@@ -1082,10 +1205,12 @@ export class AlpineRunSceneController {
     const L = this.track.lengthM;
     const uCrevasses = [0.20, 0.41, 0.56, 0.77];
     const halfChute = this.track.canyonWidthM * 0.5;
-    uCrevasses.forEach((u, idx) => {
+    uCrevasses.forEach((baseU, idx) => {
+      const uJitter = ((((this.track.chapter * 17 + idx * 13) % 7) - 3) * 0.011);
+      const u = clamp(baseU + uJitter, 0.14, 0.83);
       const z = u * L;
-      // Alternating left/center/right offsets so there is always a carveable bypass or aerial jump over!
-      const sidePattern = idx % 3 === 0 ? -0.28 : idx % 3 === 1 ? 0.30 : 0.0;
+      const slot = (idx + this.track.chapter) % 3;
+      const sidePattern = slot === 0 ? -0.32 : slot === 1 ? 0.34 : 0.06 * (this.track.chapter % 2 === 0 ? 1 : -1);
       const offsetX = sidePattern * halfChute;
       this.crevasses.push({
         z,
@@ -1118,6 +1243,7 @@ export class AlpineRunSceneController {
     const cx = this.centerX(z);
     const sy = this.spineY(z);
     const dx = x - cx;
+    const isLeft = dx < 0;
     const ad = Math.abs(dx);
     const halfChute = this.track.canyonWidthM * 0.5;
     const apronFlat = 1 - smoothstep(this.track.lengthM - 130, this.track.lengthM - 25, z);
@@ -1131,29 +1257,38 @@ export class AlpineRunSceneController {
       return sy + bank + sastrugi - crevDepth;
     }
 
-    // Explorative wide snow terrace bench (allows wider exploration lines & Easter eggs!)
+    // Explorative wide snow terrace bench (asymmetric left/right undulation)
     const bermEnd = halfChute + 16;
     if (ad <= bermEnd) {
       const t = (ad - halfChute) / 16;
-      const bermRise = (2.6 * apronFlat + 0.3) + smoothstep(0, 1, t) * (12.2 * apronFlat + 1.6);
-      return sy + bermRise + (fbm2(x * 0.05, z * 0.05) - 0.5) * 1.4;
+      const sideBias = isLeft ? 1.05 : 0.94;
+      const bermRise = (2.6 * apronFlat + 0.3) + smoothstep(0, 1, t) * (12.2 * apronFlat + 1.6) * sideBias;
+      return sy + bermRise + (fbm2(x * 0.05 + (isLeft ? 1.4 : -2.1), z * 0.05) - 0.5) * 1.4;
     }
 
-    // Towering Jagged Mountain Canyon Walls rising 130-280 m above the chute
+    // Uneven Asymmetric Towering Mountain Canyon Walls rising uniquely per side & chapter
     const wallDist = ad - bermEnd;
-    const wallRamp = Math.pow(smoothstep(0, 125, wallDist), 0.85);
-    const ridge = ridged2(x * 0.013 + this.phaseOffset, z * 0.011);
-    const detail = fbm2(x * 0.036, z * 0.036);
+    const wallAmp = isLeft ? this.asymLeftAmp : this.asymRightAmp;
+    const wallRamp = Math.pow(smoothstep(0, isLeft ? 115 : 138, wallDist), isLeft ? 0.8 : 0.92);
+    const ridge = ridged2(
+      x * (isLeft ? 0.012 : 0.016) + (isLeft ? this.phaseOffset : -this.chapterSeed),
+      z * (isLeft ? 0.010 : 0.014) + (isLeft ? 0 : this.phaseOffset * 1.4)
+    );
+    const detail = fbm2(
+      x * 0.038 + (isLeft ? this.chapterSeed : -this.chapterSeed),
+      z * 0.034 + (isLeft ? 3.1 : -4.7)
+    );
 
-    // Pinch scenic rock spurs closer near wingsuit narrows
     const u = clamp(z / this.track.lengthM, 0, 1);
+    const pinchFreq = isLeft ? 4.3 + (this.track.chapter % 3) * 0.7 : 5.8 + (this.track.chapter % 2) * 0.9;
     const pinch =
-      0.85 +
-      0.38 * Math.pow(Math.sin(u * Math.PI * 5.2 + this.phaseOffset), 2) * apronFlat;
+      0.82 +
+      0.44 * Math.pow(Math.sin(u * Math.PI * pinchFreq + (isLeft ? this.phaseOffset : this.chapterSeed * 1.3)), 2) * apronFlat;
 
     const wallHeight =
       (12.2 * apronFlat + 1.6) +
-      (wallDist * 0.92 + wallRamp * (110 + ridge * 175 + detail * 42)) *
+      (wallDist * (isLeft ? 0.88 : 1.02) + wallRamp * (105 + ridge * 195 + detail * 48)) *
+        wallAmp *
         pinch *
         (0.28 + 0.72 * apronFlat);
 
@@ -2060,10 +2195,13 @@ export class AlpineRunSceneController {
     const pedGeo = new THREE.CylinderGeometry(1.1, 1.5, 0.7, 8);
     this.disposables.push(beamGeo, crystalGeo, pedGeo);
 
-    for (const sp of specs) {
-      const z = sp.u * L;
-      // Tucked out along the explorative side snow terrace so scouting wide lines finds them!
-      const x = this.centerX(z) + sp.side * (halfW + 4.8);
+    specs.forEach((sp, idx) => {
+      const uJitter = ((((this.track.chapter * 19 + idx * 11) % 9) - 4) * 0.012);
+      const variedU = clamp(sp.u + uJitter, 0.12, 0.85);
+      const sideFlip = (this.track.chapter + idx) % 2 === 0 ? 1 : -1;
+      const z = variedU * L;
+      // Vary side snow terrace per chapter so each of the 12 runs hides Easter eggs differently!
+      const x = this.centerX(z) + sideFlip * (halfW + 4.8);
       const y = this.terrainHeightAt(x, z);
 
       const group = new THREE.Group();
@@ -2110,7 +2248,7 @@ export class AlpineRunSceneController {
         group,
         beacon,
       });
-    }
+    });
   }
 
   private buildExpeditionTasks(): void {
@@ -2177,9 +2315,11 @@ export class AlpineRunSceneController {
       },
     ];
 
-    for (const sp of taskSpecs) {
-      const z = sp.u * L;
-      const x = this.centerX(z) + sp.sideFrac * halfW;
+    taskSpecs.forEach((sp, idx) => {
+      const uJitter = ((((this.track.chapter * 13 + idx * 7) % 7) - 3) * 0.01);
+      const z = clamp(sp.u + uJitter, 0.10, 0.86) * L;
+      const sideFlip = this.track.chapter % 2 === 0 ? -1 : 1;
+      const x = this.centerX(z) + sp.sideFrac * sideFlip * halfW;
       const y = this.terrainHeightAt(x, z);
 
       const group = new THREE.Group();
@@ -2292,7 +2432,7 @@ export class AlpineRunSceneController {
         beaconMat,
         heroObj,
       });
-    }
+    });
   }
 
   private buildPatrolSnowcat(): void {
@@ -2321,9 +2461,10 @@ export class AlpineRunSceneController {
     const halfW = this.track.canyonWidthM * 0.5;
     const uList = [0.24, 0.49, 0.72];
 
-    uList.forEach((u, idx) => {
+    uList.forEach((baseU, idx) => {
+      const u = clamp(baseU + ((((this.track.chapter * 11 + idx * 5) % 7) - 3) * 0.012), 0.16, 0.82);
       const z = u * L;
-      const side = idx % 2 === 0 ? 1 : -1; // starts off to one side and swoops right across
+      const side = (idx + this.track.chapter) % 2 === 0 ? 1 : -1;
       const x = this.centerX(z) + side * (halfW * 0.92);
       const y = this.terrainHeightAt(x, z) + 6.5;
 
@@ -2439,9 +2580,11 @@ export class AlpineRunSceneController {
       geyserColMat
     );
 
-    for (const sp of specs) {
-      const z = sp.u * L;
-      const x = this.centerX(z) + sp.offsetFrac * halfW;
+    specs.forEach((sp, idx) => {
+      const u = clamp(sp.u + ((((this.track.chapter * 23 + idx * 7) % 7) - 3) * 0.011), 0.14, 0.84);
+      const z = u * L;
+      const sideFlip = this.track.chapter % 2 === 0 ? -1 : 1;
+      const x = this.centerX(z) + sp.offsetFrac * sideFlip * halfW;
       const y = this.terrainHeightAt(x, z);
       const group = new THREE.Group();
       group.position.set(x, y + 0.08, z);
@@ -2475,7 +2618,7 @@ export class AlpineRunSceneController {
         group,
         accentObj,
       });
-    }
+    });
   }
 
   private idealLaneXAt(z: number): number {
@@ -2955,7 +3098,7 @@ export class AlpineRunSceneController {
 
       if (this.vortexFallTimer <= 0.001 && !this.bermudaDispatched) {
         this.bermudaDispatched = true;
-        this.callbacks.onEnterBermuda?.();
+        this.callbacks.onEnterBermuda?.(this.getResumeCheckpoint());
       }
       return;
     }
@@ -3008,10 +3151,17 @@ export class AlpineRunSceneController {
 
         const norm = this.estimateTerrainNormal(this.pos.x, this.pos.z);
         const isEasy = this.difficultyMode === 'easy';
-        // Responsive carving + gentle auto-centering toward the optimal safe lane in Easy mode
+        const isBraking = pitchInput < -0.2;
+
+        if (this.stopped && (pitchInput > 0.2 || Math.abs(steerInput) > 0.25)) {
+          this.stopped = false;
+          this.speedMs = isEasy ? 10 : 12;
+        }
+
+        // Responsive carving + gentle auto-centering when moving (skipped while stopped so user can look around cleanly!)
         if (Math.abs(steerInput) > 0.05) {
           this.yaw = clamp(this.yaw + steerInput * dt * (isEasy ? 1.95 : 2.45), -1.08, 1.08);
-        } else {
+        } else if (!this.stopped && !isBraking) {
           const targetX = isEasy ? this.idealLaneXAt(this.pos.z + 28) : this.centerX(this.pos.z + 32);
           const desiredDownhill = Math.atan2(
             clamp(targetX - this.pos.x, -26, 26),
@@ -3023,20 +3173,41 @@ export class AlpineRunSceneController {
             dt * (isEasy ? 2.15 : 1.05)
           );
         }
-        this.roll = THREE.MathUtils.lerp(this.roll, steerInput * (isEasy ? 0.42 : 0.55), dt * 10);
+        this.roll = THREE.MathUtils.lerp(
+          this.roll,
+          this.stopped ? 0 : steerInput * (isEasy ? 0.42 : 0.55),
+          dt * 10
+        );
 
-        // Easy mode: calmer forgiving pace to learn obstacles & read character quests
+        // Easy mode: calmer forgiving pace; hold Brake (S) to snowplow all the way to 0 km/h and inspect scenery!
         const fwdX = Math.sin(this.yaw);
         const fwdZ = Math.cos(this.yaw);
         const slopePull = Math.max(0.11, -(fwdX * norm.x + fwdZ * norm.z) * 1.0 + 0.28);
 
-        let targetAccel = 9.81 * slopePull * (isEasy ? 1.02 : 1.42);
-        if (pitchInput > 0.2) targetAccel += isEasy ? 5.8 : 9.2; // Tuck boost
-        if (pitchInput < -0.2) targetAccel -= 15.0; // Snowplow brake
+        if (this.stopped && !isBraking && pitchInput <= 0.2) {
+          this.speedMs = 0;
+        } else {
+          let targetAccel = 9.81 * slopePull * (isEasy ? 1.02 : 1.42);
+          if (pitchInput > 0.2) targetAccel += isEasy ? 5.8 : 9.2; // Tuck boost
+          if (isBraking) targetAccel = -26.0; // Firm snowplow stop to 0 km/h
 
-        const carveDrag = Math.abs(steerInput) * (isEasy ? 0.045 : 0.036);
-        this.speedMs += (targetAccel - this.speedMs * (isEasy ? 0.115 + carveDrag : 0.092 + carveDrag)) * dt;
-        this.speedMs = isEasy ? clamp(this.speedMs, 10, 24) : clamp(this.speedMs, 13, 36);
+          const carveDrag = Math.abs(steerInput) * (isEasy ? 0.045 : 0.036);
+          this.speedMs += (targetAccel - this.speedMs * (isEasy ? 0.115 + carveDrag : 0.092 + carveDrag)) * dt;
+          if (isBraking) {
+            this.speedMs = Math.max(0, this.speedMs);
+            if (this.speedMs < 0.75) {
+              this.speedMs = 0;
+              this.stopped = true;
+            }
+          } else {
+            this.speedMs = isEasy ? clamp(this.speedMs, 10, 24) : clamp(this.speedMs, 13, 36);
+          }
+        }
+
+        if (this.speedMs > 1.5 && !this.isLookDragging) {
+          this.lookYawOffset = THREE.MathUtils.lerp(this.lookYawOffset, 0, Math.min(1, dt * 5.5));
+          this.lookPitchOffset = THREE.MathUtils.lerp(this.lookPitchOffset, 0, Math.min(1, dt * 5.5));
+        }
 
         const prevGround = this.terrainHeightAt(this.pos.x, this.pos.z);
         this.pos.x += fwdX * this.speedMs * dt;
@@ -3602,8 +3773,13 @@ export class AlpineRunSceneController {
       this.twinOtter.rightProp.rotation.z -= dt * 16;
     }
 
-    // Track directional sun shadow box around player
-    this.sunLight.position.set(this.pos.x + 85, this.pos.y + 115, this.pos.z - 55);
+    // Track directional sun shadow box around player (unique sun azimuth per chapter)
+    const sunR = 102;
+    this.sunLight.position.set(
+      this.pos.x + Math.cos(this.sunAzimuthRad) * sunR,
+      this.pos.y + 112,
+      this.pos.z + Math.sin(this.sunAzimuthRad) * sunR
+    );
     this.sunLight.target.position.copy(this.pos);
 
     // Compute next upcoming uncompleted mission task for live HUD guidance
@@ -3723,6 +3899,7 @@ export class AlpineRunSceneController {
         helpedTotal,
         goldDone,
         goldTotal,
+        stopped: this.stopped || (this.speedMs < 0.8 && this.motionState === 'skiing'),
         finished: this.motionState === 'finished',
       });
     }
@@ -3874,12 +4051,45 @@ export class AlpineRunSceneController {
       desiredPos.y = camGround + 1.1;
     }
 
+    // Apply manual drag look-around offset when stopped or dragging
+    if (Math.abs(this.lookYawOffset) > 0.002 || Math.abs(this.lookPitchOffset) > 0.002) {
+      const lookYaw = this.yaw + this.lookYawOffset;
+      const lx = Math.sin(lookYaw);
+      const lz = Math.cos(lookYaw);
+      if (this.camMode === 'visor') {
+        desiredPos.set(
+          this.pos.x + lx * 0.35,
+          this.pos.y + (this.wingsuitOpen > 0.4 ? 1.05 : 1.72),
+          this.pos.z + lz * 0.35
+        );
+        desiredLook.set(
+          this.pos.x + lx * 26,
+          this.pos.y + 1.5 + Math.sin(this.lookPitchOffset) * 22,
+          this.pos.z + lz * 26
+        );
+      } else {
+        const orbitDist = 6.2;
+        desiredPos.set(
+          this.pos.x - lx * orbitDist,
+          this.pos.y + 2.65 - Math.sin(this.lookPitchOffset) * 2.4,
+          this.pos.z - lz * orbitDist
+        );
+        const cg = this.terrainHeightAt(desiredPos.x, desiredPos.z);
+        if (desiredPos.y < cg + 1.0) desiredPos.y = cg + 1.0;
+        desiredLook.set(
+          this.pos.x + lx * 14,
+          this.pos.y + 1.15 + Math.sin(this.lookPitchOffset) * 9.5,
+          this.pos.z + lz * 14
+        );
+      }
+    }
+
     if (!this.camInitialized) {
       this.camPos.copy(desiredPos);
       this.camLook.copy(desiredLook);
       this.camInitialized = true;
     } else {
-      const alpha = this.camMode === 'visor' ? 1 : 1 - Math.exp(-14 * dt);
+      const alpha = this.camMode === 'visor' || this.isLookDragging ? 1 : 1 - Math.exp(-14 * dt);
       this.camPos.lerp(desiredPos, alpha);
       this.camLook.lerp(desiredLook, alpha);
     }
@@ -3907,6 +4117,10 @@ export class AlpineRunSceneController {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
+    this.renderer.domElement.removeEventListener('pointerdown', this.handleLookPointerDown);
+    window.removeEventListener('pointermove', this.handleLookPointerMove);
+    window.removeEventListener('pointerup', this.handleLookPointerUp);
+    window.removeEventListener('pointercancel', this.handleLookPointerUp);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
 
     if (this.pendingFence && this.gl2) {

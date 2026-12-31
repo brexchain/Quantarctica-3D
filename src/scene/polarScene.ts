@@ -337,7 +337,7 @@ export class PolarSceneController {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.06;
-    this.controls.minDistance = 2.6;
+    this.controls.minDistance = 1.18;
     this.controls.maxDistance = 62;
     this.controls.maxPolarAngle = Math.PI * 0.492;
     this.controls.target.set(...CAMERA_PRESETS.oblique.target);
@@ -1135,16 +1135,19 @@ export class PolarSceneController {
       } else if (entry.kind === 'iceberg') {
         entry.mesh.position.y = 0.08;
       } else if (entry.kind === 'wildlife' && entry.subKind === 'whale') {
-        entry.mesh.position.y = bedrockCutaway ? this.getTerrainSurfaceLocalY(entry.x, entry.z, true) + 0.04 : 0.04;
+        // Keep whales breathing cleanly at the open ocean / ice-lead surface (never buried inside bedrock floor or under winter sea-ice)
+        const waterSurfaceLocalY = !bedrockCutaway && this.seaIceMesh.visible ? 0.082 : 0.046;
+        entry.mesh.position.y = Math.max(exactLocalY(entry.x, entry.z) + 0.016, waterSurfaceLocalY);
       } else if (entry.kind === 'wildlife' && entry.subKind === 'albatross') {
         entry.mesh.position.y = exactLocalY(entry.x, entry.z) + 0.65;
       } else if (entry.kind === 'station') {
         const groundY = exactLocalY(entry.x, entry.z);
         const minSurfaceY = !bedrockCutaway && this.seaIceMesh.visible ? 0.072 : -99;
-        entry.mesh.position.y = Math.max(groundY, minSurfaceY) + (bedrockCutaway ? 0.002 : 0.002);
+        entry.mesh.position.y = Math.max(groundY, minSurfaceY) + 0.002;
       } else {
         // Penguins, seals, and ice cores sit flush on active terrain (bedrock or ice)
-        entry.mesh.position.y = exactLocalY(entry.x, entry.z) + (bedrockCutaway ? 0.008 : 0.004);
+        const seaIceFloor = entry.kind === 'wildlife' && entry.subKind === 'seal' && !bedrockCutaway && this.seaIceMesh.visible ? 0.074 : -99;
+        entry.mesh.position.y = Math.max(exactLocalY(entry.x, entry.z), seaIceFloor) + (bedrockCutaway ? 0.008 : 0.004);
       }
     }
 
@@ -1747,6 +1750,64 @@ export class PolarSceneController {
     this.camGoalPos = new THREE.Vector3(x + dirX * dist, y + Math.max(0.45, dist * 0.42), z + dirZ * dist);
   }
 
+  /**
+   * Matches the exact compass azimuth and pitch from a local tangent-plane 3D scene
+   * (e.g. Deception Island where +X = East, -Z = North) into the South Polar Stereographic atlas.
+   */
+  public setCameraFromLocalAngles(
+    lat: number,
+    lon: number,
+    startDist: number,
+    glideEndDist: number,
+    localYaw: number,
+    localPitch: number
+  ): void {
+    const [x, z] = latLonToXZ(lat, lon);
+    const y = this.getSurfaceWorldY(x, z, true).y;
+    const target = new THREE.Vector3(x, y + 0.06, z);
+
+    const lonRad = (lon * Math.PI) / 180;
+    // In South Polar Stereographic (x = r*sin(lon), z = -r*cos(lon)):
+    // Local North (toward equator) = (sin(lon), -cos(lon))
+    // Local East (increasing lon)  = (cos(lon), sin(lon))
+    const northX = Math.sin(lonRad);
+    const northZ = -Math.cos(lonRad);
+    const eastX = Math.cos(lonRad);
+    const eastZ = Math.sin(lonRad);
+
+    // Deception drone offset is (+sin(yaw)*cos(pitch), +sin(pitch), +cos(yaw)*cos(pitch))
+    // where +X = East and -Z = North, so localEast = sin(yaw), localNorth = -cos(yaw)
+    const localEast = Math.sin(localYaw);
+    const localNorth = -Math.cos(localYaw);
+
+    let dirX = localEast * eastX + localNorth * northX;
+    let dirZ = localEast * eastZ + localNorth * northZ;
+    const len = Math.hypot(dirX, dirZ) || 1;
+    dirX /= len;
+    dirZ /= len;
+
+    const pitchClamped = Math.max(0.18, Math.min(1.36, localPitch));
+    const cosP = Math.cos(pitchClamped);
+    const sinP = Math.sin(pitchClamped);
+
+    this.controls.target.copy(target);
+    this.camera.position.set(
+      target.x + dirX * cosP * startDist,
+      target.y + sinP * startDist,
+      target.z + dirZ * cosP * startDist
+    );
+    this.camera.lookAt(target);
+    this.controls.update();
+
+    // Gently continue outward zoom momentum so the handoff feels continuous and alive
+    this.camGoalTarget = target.clone();
+    this.camGoalPos = new THREE.Vector3(
+      target.x + dirX * cosP * glideEndDist,
+      target.y + sinP * glideEndDist,
+      target.z + dirZ * cosP * glideEndDist
+    );
+  }
+
   public centerCameraAtLatLon(lat: number, lon: number): void {
     const [x, z] = latLonToXZ(lat, lon);
     const y = this.getSurfaceWorldY(x, z, true).y;
@@ -2184,13 +2245,19 @@ export class PolarSceneController {
     const bedrockCutaway = this.isBedrockCutaway();
     const isFpv = this.vehicleActive && this.vehicleCamMode !== 'overview';
     const isCompact = w < 768;
-    const minColX = isCompact ? 68 : 76;
-    const minColY = isCompact ? 17 : 19;
+    const camTargetDist = this.camera.position.distanceTo(this.controls.target);
+    const zoomCompact = camTargetDist < 4.5;
+    const minColX = zoomCompact ? 34 : isCompact ? 68 : 76;
+    const minColY = zoomCompact ? 11 : isCompact ? 17 : 19;
 
     for (let i = 0; i < this.placeProjCache.length; i++) {
       const item = this.placeProjCache[i];
       const out = this.projectedPlaces[i];
-      if (!showPlaces || (item.isAfrica && !this.config.layers.africaContext)) {
+      const isHotspot =
+        item.id === 'deception-island' ||
+        item.id === 'mcmurdo-erebus' ||
+        item.id === 'vostok-hotspot';
+      if ((!showPlaces && !isHotspot) || (item.isAfrica && !this.config.layers.africaContext)) {
         out.visible = false;
         continue;
       }
@@ -2208,7 +2275,15 @@ export class PolarSceneController {
       _proj.project(this.camera);
       out.visible = _proj.z >= -1 && _proj.z <= 1 && Math.abs(_proj.x) <= 1.05 && Math.abs(_proj.y) <= 1.05;
       out.x = (_proj.x * 0.5 + 0.5) * w;
-      out.y = (-_proj.y * 0.5 + 0.5) * h;
+      const offsetY =
+        item.id === 'deception-island'
+          ? 22
+          : item.id === 'mcmurdo-erebus'
+            ? 26
+            : item.id === 'vostok-hotspot'
+              ? 24
+              : 0;
+      out.y = (-_proj.y * 0.5 + 0.5) * h + offsetY;
     }
 
     // Reset placed screen-space collision buffer (zero allocation)
@@ -2229,12 +2304,13 @@ export class PolarSceneController {
         return;
       }
       const baseY = this.getTerrainSurfaceLocalY(item.x, item.z, bedrockCutaway) + groupOffsetY;
-      // Match station flag labels cleanly above the architectural station flagpoles
+      // Match station flag labels cleanly above scaled architectural flagpoles when zoomed close
       const rawDist = this.camera.position.distanceTo(_vec3.set(item.x, baseY, item.z));
+      const stScale = rawDist < 5.5 ? clamp(rawDist / 5.5, 0.22, 1.0) : 1.0;
       const proxT = clamp((rawDist - 0.55) / 3.0, 0, 1);
       const nearLift = item.isCam ? 0.24 : 0.18;
       const farLift = item.isCam ? 0.36 : 0.26;
-      const anchorY = baseY + lerp(nearLift, farLift, proxT);
+      const anchorY = baseY + lerp(nearLift, farLift, proxT) * stScale;
       _proj.set(item.x, anchorY, item.z);
       _proj.project(this.camera);
       const dist = this.camera.position.distanceTo(_vec3.set(item.x, anchorY, item.z));
@@ -2534,6 +2610,29 @@ export class PolarSceneController {
     }
 
     this.controls.update();
+
+    // Scale station meshes smoothly when zoomed in closely so packed South Shetland bases separate cleanly
+    if (this.config.layers.stations) {
+      const groupY = this.stationsGroup.position.y;
+      for (let i = 0; i < this.markerEntries.length; i++) {
+        const e = this.markerEntries[i];
+        if (e.kind !== 'station') continue;
+        const d = this.camera.position.distanceTo(_vec3.set(e.x, e.mesh.position.y + groupY, e.z));
+        const stScale = d < 5.5 ? clamp(d / 5.5, 0.22, 1.0) : 1.0;
+        e.mesh.scale.setScalar(stScale);
+      }
+    }
+
+    // Dynamic near plane when manually zooming inside 2.2 units so close-up buildings don't near-clip
+    if (this.config.liveCamera === 'manual') {
+      const camDist = this.camera.position.distanceTo(this.controls.target);
+      const wantNear = camDist < 2.2 ? 0.025 : 0.15;
+      if (Math.abs(this.camera.near - wantNear) > 0.004) {
+        this.camera.near = wantNear;
+        this.camera.updateProjectionMatrix();
+      }
+    }
+
     this.renderer.render(this.scene, this.camera);
     this.projectLabels();
 

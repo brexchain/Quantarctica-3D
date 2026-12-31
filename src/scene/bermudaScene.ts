@@ -2,8 +2,13 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { isSoftwareWebGL } from '../utils/webglInfo';
 
+export type BermudaViewMode = 'behind' | 'fpv';
+
 export interface BermudaCallbacks {
   onContextLost?: () => void;
+  onPortalEnter?: () => void;
+  onWakeComplete?: () => void;
+  onDistanceToPortal?: (distM: number) => void;
 }
 
 export interface BermudaInputState {
@@ -11,6 +16,19 @@ export interface BermudaInputState {
   backward: boolean;
   left: boolean;
   right: boolean;
+}
+
+interface ExplorerAvatarParts {
+  root: THREE.Group;
+  bodyPivot: THREE.Group;
+  torso: THREE.Group;
+  head: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+  leftKnee: THREE.Group;
+  rightKnee: THREE.Group;
 }
 
 export class BermudaSceneController {
@@ -31,8 +49,11 @@ export class BermudaSceneController {
   private buoyGroup: THREE.Group | null = null;
   private portalGroup: THREE.Group | null = null;
   private portalRing: THREE.Mesh | null = null;
+  private returnPortalGroup: THREE.Group | null = null;
+  private returnPortalRings: THREE.Mesh[] = [];
   private palmCrowns: THREE.Group[] = [];
   private clouds: THREE.Group[] = [];
+  private avatar!: ExplorerAvatarParts;
 
   private readonly input: BermudaInputState = {
     forward: false,
@@ -41,9 +62,17 @@ export class BermudaSceneController {
     right: false,
   };
 
-  private playerPos = new THREE.Vector3(0, 1.9, 14);
-  private yaw = Math.PI; // looking out toward the turquoise ocean & Bermuda Triangle portal
-  private pitch = -0.06;
+  private playerPos = new THREE.Vector3(0, 1.9, 15.5);
+  private yaw = Math.PI; // looking out toward the shoreline Return Vortex & ocean
+  private pitch = -0.18;
+  private viewMode: BermudaViewMode = 'behind';
+  private wakeElapsed = 0;
+  private readonly wakeDuration = 1.65;
+  private wakeDone = false;
+  private walkPhase = 0;
+  private portalDispatched = false;
+  private lastPortalDistEmit = 0;
+
   private isDragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -54,6 +83,12 @@ export class BermudaSceneController {
 
   // Reusable scratch vectors (zero per-frame allocs)
   private readonly moveVec = new THREE.Vector3();
+  private readonly desiredCamPos = new THREE.Vector3();
+  private readonly desiredLook = new THREE.Vector3();
+  private readonly smoothedCamPos = new THREE.Vector3();
+  private readonly smoothedLook = new THREE.Vector3();
+  private camInitialized = false;
+  private readonly returnPortalPos = new THREE.Vector3(0, 0, 2.4);
 
   constructor(container: HTMLElement, callbacks: BermudaCallbacks = {}) {
     this.container = container;
@@ -84,9 +119,9 @@ export class BermudaSceneController {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#7dd3fc');
-    this.scene.fog = new THREE.FogExp2('#bae6fd', 0.0048);
+    this.scene.fog = new THREE.FogExp2('#bae6fd', 0.0046);
 
-    this.camera = new THREE.PerspectiveCamera(62, w / h, 0.2, 650);
+    this.camera = new THREE.PerspectiveCamera(64, w / h, 0.14, 650);
     this.camera.rotation.order = 'YXZ';
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -98,7 +133,7 @@ export class BermudaSceneController {
     pmrem.dispose();
 
     // Warm tropical sun & cool turquoise hemisphere fill
-    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0xfde68a, 1.05);
+    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0xfde68a, 1.08);
     this.scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(0xfff7ed, 2.85);
@@ -121,11 +156,17 @@ export class BermudaSceneController {
     this.buildOcean();
     this.buildPalmTrees();
     this.buildStoryProps();
+    this.buildShorelineReturnVortex();
     this.buildBermudaPortalArch();
     this.buildClouds();
+    this.buildExplorerAvatar();
+
+    const startGround = Math.max(0.15, this.beachHeightAt(this.playerPos.x, this.playerPos.z));
+    this.playerPos.y = startGround;
+    this.avatar.root.position.copy(this.playerPos);
 
     this.bindEvents();
-    this.updateCamera();
+    this.updateCamera(1);
     this.loop();
   }
 
@@ -155,8 +196,10 @@ export class BermudaSceneController {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.yaw -= dx * 0.0045;
-    this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0038, -0.75, 0.72);
+    this.yaw -= dx * 0.0048;
+    // Allow deep downward pitch in 1st-person so the player can inspect their own legs & footsteps!
+    const minPitch = this.viewMode === 'fpv' ? -1.18 : -0.68;
+    this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.004, minPitch, 0.72);
   };
 
   private onPointerUp = (): void => {
@@ -192,13 +235,143 @@ export class BermudaSceneController {
     this.input[key] = val;
   }
 
+  public setViewMode(mode: BermudaViewMode): void {
+    this.viewMode = mode;
+    if (mode === 'fpv') {
+      // Tilt slightly down toward legs & feet on switch so legs are immediately visible
+      this.pitch = Math.min(this.pitch, -0.45);
+    } else {
+      this.pitch = THREE.MathUtils.clamp(this.pitch, -0.68, 0.72);
+    }
+  }
+
+  public triggerReturnPortal(): void {
+    if (this.portalDispatched) return;
+    this.portalDispatched = true;
+    this.callbacks.onPortalEnter?.();
+  }
+
   private beachHeightAt(x: number, z: number): number {
     // Ocean sits at z < -6; pink-gold sand beach rises gently for z > -6
-    const curveZ = z + Math.sin(x * 0.045) * 4.5 + (x * x) * 0.004;
+    const curveZ = z + Math.sin(x * 0.045) * 4.5 + x * x * 0.004;
     if (curveZ < -8) return -1.8;
     const t = Math.max(0, (curveZ + 8) / 48);
     const dune = Math.sin(x * 0.09) * 0.55 + Math.cos(z * 0.08 + x * 0.05) * 0.35;
     return -1.4 + t * 5.8 + Math.max(0, t - 0.18) * dune;
+  }
+
+  private buildExplorerAvatar(): void {
+    const root = new THREE.Group();
+    const bodyPivot = new THREE.Group();
+    bodyPivot.position.y = 0.92;
+    root.add(bodyPivot);
+
+    const vestMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.48 }); // bright expedition orange vest
+    const shirtMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55 });
+    const shortsMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.68 }); // rolled snow-pants / shorts
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xf5c9a6, roughness: 0.6 }); // visible warm calves / forearms!
+    const bootMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.2 });
+    const visorMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.15, metalness: 0.8 });
+    const helmetMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 });
+    this.disposables.push(vestMat, shirtMat, shortsMat, skinMat, bootMat, visorMat, helmetMat);
+
+    // Torso
+    const torso = new THREE.Group();
+    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.58, 0.26), vestMat);
+    chest.position.y = 0.32;
+    chest.castShadow = !this.isSoftwareGl;
+    torso.add(chest);
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.12, 10), shirtMat);
+    collar.position.y = 0.63;
+    torso.add(collar);
+    bodyPivot.add(torso);
+
+    // Head + helmet + cyan visor
+    const head = new THREE.Group();
+    head.position.set(0, 0.78, 0);
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.17, 14, 12), skinMat);
+    skull.castShadow = !this.isSoftwareGl;
+    head.add(skull);
+    const helmet = new THREE.Mesh(
+      new THREE.SphereGeometry(0.185, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      helmetMat
+    );
+    helmet.position.y = 0.02;
+    head.add(helmet);
+    const goggles = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.085, 0.08), visorMat);
+    goggles.position.set(0, 0.03, -0.15);
+    head.add(goggles);
+    bodyPivot.add(head);
+
+    // Arms
+    const armUpperGeo = new THREE.CylinderGeometry(0.065, 0.058, 0.32, 10);
+    const forearmGeo = new THREE.CylinderGeometry(0.052, 0.044, 0.28, 10);
+    this.disposables.push(armUpperGeo, forearmGeo);
+
+    const makeArm = (side: -1 | 1): THREE.Group => {
+      const arm = new THREE.Group();
+      arm.position.set(side * 0.3, 0.55, 0);
+      const u = new THREE.Mesh(armUpperGeo, shirtMat);
+      u.position.y = -0.14;
+      u.castShadow = !this.isSoftwareGl;
+      arm.add(u);
+      const f = new THREE.Mesh(forearmGeo, skinMat);
+      f.position.y = -0.4;
+      f.castShadow = !this.isSoftwareGl;
+      arm.add(f);
+      return arm;
+    };
+    const leftArm = makeArm(-1);
+    const rightArm = makeArm(1);
+    bodyPivot.add(leftArm, rightArm);
+
+    // Articulated Legs: cargo shorts thigh + bare skin calf + trail/ski boot so looking down highlights them clearly!
+    const thighGeo = new THREE.CylinderGeometry(0.095, 0.082, 0.42, 10);
+    const calfGeo = new THREE.CylinderGeometry(0.068, 0.056, 0.38, 10);
+    const bootGeo = new THREE.BoxGeometry(0.14, 0.14, 0.28);
+    this.disposables.push(thighGeo, calfGeo, bootGeo);
+
+    const makeLeg = (side: -1 | 1): { hip: THREE.Group; knee: THREE.Group } => {
+      const hip = new THREE.Group();
+      hip.position.set(side * 0.13, 0.02, 0);
+      const thigh = new THREE.Mesh(thighGeo, shortsMat);
+      thigh.position.y = -0.21;
+      thigh.castShadow = !this.isSoftwareGl;
+      hip.add(thigh);
+
+      const knee = new THREE.Group();
+      knee.position.set(0, -0.42, 0);
+      const calf = new THREE.Mesh(calfGeo, skinMat);
+      calf.position.y = -0.19;
+      calf.castShadow = !this.isSoftwareGl;
+      knee.add(calf);
+
+      const boot = new THREE.Mesh(bootGeo, bootMat);
+      boot.position.set(0, -0.41, -0.04);
+      boot.castShadow = !this.isSoftwareGl;
+      knee.add(boot);
+
+      hip.add(knee);
+      return { hip, knee };
+    };
+
+    const leftLegParts = makeLeg(-1);
+    const rightLegParts = makeLeg(1);
+    bodyPivot.add(leftLegParts.hip, rightLegParts.hip);
+
+    this.scene.add(root);
+    this.avatar = {
+      root,
+      bodyPivot,
+      torso,
+      head,
+      leftArm,
+      rightArm,
+      leftLeg: leftLegParts.hip,
+      rightLeg: rightLegParts.hip,
+      leftKnee: leftLegParts.knee,
+      rightKnee: rightLegParts.knee,
+    };
   }
 
   private buildSkyDome(): void {
@@ -358,7 +531,7 @@ export class BermudaSceneController {
     for (let i = 0; i < fp.count; i++) {
       const y = fp.getY(i);
       const t = (y + 2.2) / 4.4;
-      fp.setZ(i, -t * t * 1.45); // graceful downward arch
+      fp.setZ(i, -t * t * 1.45);
     }
     frondGeo.computeVertexNormals();
     this.disposables.push(trunkMat, frondMat, segGeo, frondGeo);
@@ -408,10 +581,10 @@ export class BermudaSceneController {
   }
 
   private buildStoryProps(): void {
-    // 1. Washed-up single ski sticking out of the pink sand
+    // 1. Washed-up single ski sticking out of the pink sand near wake spot
     const skiGrp = new THREE.Group();
-    const skiX = -4.2;
-    const skiZ = 4.6;
+    const skiX = -3.4;
+    const skiZ = 9.2;
     skiGrp.position.set(skiX, this.beachHeightAt(skiX, skiZ), skiZ);
     const skiGeo = new THREE.BoxGeometry(0.24, 2.35, 0.06);
     const skiMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35, metalness: 0.3 });
@@ -439,10 +612,10 @@ export class BermudaSceneController {
     this.scene.add(wreck);
     this.disposables.push(hullGeo, hullMat, mastGeo);
 
-    // 3. Signpost pointing back to Antarctica!
+    // 3. Signpost pointing into the Return Vortex Portal back to Antarctica!
     const postGrp = new THREE.Group();
-    const postX = 5.4;
-    const postZ = 9.0;
+    const postX = 4.6;
+    const postZ = 6.2;
     postGrp.position.set(postX, this.beachHeightAt(postX, postZ), postZ);
     const postGeo = new THREE.CylinderGeometry(0.09, 0.11, 2.4, 8);
     const postMat = new THREE.MeshStandardMaterial({ color: 0x7c4a26, roughness: 0.9 });
@@ -454,22 +627,22 @@ export class BermudaSceneController {
     signCanvas.width = 512;
     signCanvas.height = 128;
     const sCtx = signCanvas.getContext('2d')!;
-    sCtx.fillStyle = '#fde68a';
+    sCtx.fillStyle = '#e0f2fe';
     sCtx.fillRect(0, 0, 512, 128);
-    sCtx.strokeStyle = '#78350f';
+    sCtx.strokeStyle = '#0284c7';
     sCtx.lineWidth = 10;
     sCtx.strokeRect(5, 5, 502, 118);
-    sCtx.fillStyle = '#451a03';
-    sCtx.font = 'bold 34px monospace';
+    sCtx.fillStyle = '#0c4a6e';
+    sCtx.font = 'bold 30px monospace';
     sCtx.textAlign = 'center';
-    sCtx.fillText('ANTARCTICA: 12,840 KM ↓', 256, 75);
+    sCtx.fillText('← VORTEX TO ANTARCTICA', 256, 74);
     const signTex = new THREE.CanvasTexture(signCanvas);
     signTex.colorSpace = THREE.SRGBColorSpace;
-    const boardGeo = new THREE.BoxGeometry(2.8, 0.7, 0.08);
+    const boardGeo = new THREE.BoxGeometry(2.9, 0.72, 0.08);
     const boardMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.75 });
     const board = new THREE.Mesh(boardGeo, boardMat);
     board.position.y = 1.95;
-    board.rotation.y = -0.35;
+    board.rotation.y = -0.45;
     postGrp.add(board);
     this.scene.add(postGrp);
     this.disposables.push(postGeo, postMat, signTex, boardGeo, boardMat);
@@ -488,6 +661,60 @@ export class BermudaSceneController {
     this.scene.add(buoy);
     this.buoyGroup = buoy;
     this.disposables.push(bBodyGeo, bMat, bLightGeo, bLightMat);
+  }
+
+  private buildShorelineReturnVortex(): void {
+    const px = 0;
+    const pz = 2.4;
+    const py = Math.max(0.18, this.beachHeightAt(px, pz));
+    this.returnPortalPos.set(px, py, pz);
+
+    const grp = new THREE.Group();
+    grp.position.set(px, py + 0.06, pz);
+
+    // Icy-cyan ground pad & glowing funnel back to Antarctica
+    const discGeo = new THREE.CircleGeometry(2.6, 32);
+    const discMat = new THREE.MeshBasicMaterial({
+      color: 0x0ea5e9,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+    });
+    const disc = new THREE.Mesh(discGeo, discMat);
+    disc.rotation.x = -Math.PI * 0.5;
+    grp.add(disc);
+
+    const colGeo = new THREE.CylinderGeometry(1.75, 2.45, 7.5, 24, 1, true);
+    const colMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const col = new THREE.Mesh(colGeo, colMat);
+    col.position.y = 3.75;
+    grp.add(col);
+    this.disposables.push(discGeo, discMat, colGeo, colMat);
+
+    this.returnPortalRings = [];
+    const colors = [0x38bdf8, 0x2dd4bf, 0xe0f2fe];
+    for (let i = 0; i < 3; i++) {
+      const rGeo = new THREE.TorusGeometry(2.2 - i * 0.34, 0.14, 10, 32);
+      const rMat = new THREE.MeshBasicMaterial({
+        color: colors[i],
+        transparent: true,
+        opacity: 0.9,
+      });
+      const rm = new THREE.Mesh(rGeo, rMat);
+      rm.position.y = 1.9 + i * 0.15;
+      grp.add(rm);
+      this.returnPortalRings.push(rm);
+      this.disposables.push(rGeo, rMat);
+    }
+
+    this.scene.add(grp);
+    this.returnPortalGroup = grp;
   }
 
   private buildBermudaPortalArch(): void {
@@ -547,9 +774,81 @@ export class BermudaSceneController {
     }
   }
 
-  private updateCamera(): void {
-    this.camera.position.copy(this.playerPos);
-    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+  private updateCamera(dt: number): void {
+    const wakeT = THREE.MathUtils.clamp(this.wakeElapsed / this.wakeDuration, 0, 1);
+    const standT = THREE.MathUtils.smoothstep(wakeT, 0, 1);
+    const fwdX = -Math.sin(this.yaw);
+    const fwdZ = -Math.cos(this.yaw);
+
+    if (standT < 0.999) {
+      // Dramatic Wake-Up sequence on sand looking straight at your own visible legs -> rising into Behind View!
+      const wakeCamY = THREE.MathUtils.lerp(this.playerPos.y + 0.56, this.playerPos.y + 2.35, standT);
+      const wakeBack = THREE.MathUtils.lerp(-0.18, 4.15, standT);
+      this.desiredCamPos.set(
+        this.playerPos.x - fwdX * wakeBack,
+        wakeCamY,
+        this.playerPos.z - fwdZ * wakeBack
+      );
+      const lookLegsY = THREE.MathUtils.lerp(this.playerPos.y + 0.16, this.playerPos.y + 1.3, standT);
+      const lookDist = THREE.MathUtils.lerp(0.95, 4.2, standT);
+      this.desiredLook.set(
+        this.playerPos.x + fwdX * lookDist,
+        lookLegsY,
+        this.playerPos.z + fwdZ * lookDist
+      );
+      this.camera.position.copy(this.desiredCamPos);
+      this.camera.lookAt(this.desiredLook);
+      this.smoothedCamPos.copy(this.desiredCamPos);
+      this.smoothedLook.copy(this.desiredLook);
+      this.camInitialized = true;
+      return;
+    }
+
+    if (this.viewMode === 'fpv') {
+      // First-Person eye set slightly forward of chin so looking down cleanly reveals your stepping legs & boots!
+      this.desiredCamPos.set(
+        this.playerPos.x + fwdX * 0.22,
+        this.playerPos.y + 1.66,
+        this.playerPos.z + fwdZ * 0.22
+      );
+      const cosP = Math.cos(this.pitch);
+      const sinP = Math.sin(this.pitch);
+      this.desiredLook.set(
+        this.desiredCamPos.x + fwdX * cosP * 8.0,
+        this.desiredCamPos.y + sinP * 8.0,
+        this.desiredCamPos.z + fwdZ * cosP * 8.0
+      );
+      this.camera.position.copy(this.desiredCamPos);
+      this.camera.lookAt(this.desiredLook);
+      this.smoothedCamPos.copy(this.desiredCamPos);
+      this.smoothedLook.copy(this.desiredLook);
+    } else {
+      // Behind View: 3rd-person over-the-shoulder beach explorer camera showing legs, boots & cove!
+      const camDist = 4.2;
+      const eyeOff = 2.35;
+      const pitchShiftY = Math.sin(-this.pitch) * 1.65;
+      this.desiredCamPos.set(
+        this.playerPos.x - fwdX * camDist,
+        Math.max(this.beachHeightAt(this.playerPos.x - fwdX * camDist, this.playerPos.z - fwdZ * camDist) + 0.65, this.playerPos.y + eyeOff + pitchShiftY),
+        this.playerPos.z - fwdZ * camDist
+      );
+      this.desiredLook.set(
+        this.playerPos.x + fwdX * 4.5,
+        this.playerPos.y + 1.28 + Math.sin(this.pitch) * 2.8,
+        this.playerPos.z + fwdZ * 4.5
+      );
+      const alpha = 1 - Math.exp(-12 * dt);
+      if (!this.camInitialized) {
+        this.smoothedCamPos.copy(this.desiredCamPos);
+        this.smoothedLook.copy(this.desiredLook);
+        this.camInitialized = true;
+      } else {
+        this.smoothedCamPos.lerp(this.desiredCamPos, alpha);
+        this.smoothedLook.lerp(this.desiredLook, alpha);
+      }
+      this.camera.position.copy(this.smoothedCamPos);
+      this.camera.lookAt(this.smoothedLook);
+    }
   }
 
   private loop = (): void => {
@@ -561,29 +860,98 @@ export class BermudaSceneController {
     this.lastTime = now;
     const t = now * 0.001;
 
-    // Walk movement relative to look yaw
-    let fwd = 0;
-    let strafe = 0;
-    if (this.input.forward) fwd += 1;
-    if (this.input.backward) fwd -= 1;
-    if (this.input.left) strafe -= 1;
-    if (this.input.right) strafe += 1;
-
-    if (fwd !== 0 || strafe !== 0) {
-      const sinY = Math.sin(this.yaw);
-      const cosY = Math.cos(this.yaw);
-      this.moveVec.set(
-        -sinY * fwd + cosY * strafe,
-        0,
-        -cosY * fwd - sinY * strafe
-      ).normalize();
-      const walkSpeed = 8.2;
-      this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x + this.moveVec.x * walkSpeed * dt, -34, 34);
-      this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z + this.moveVec.z * walkSpeed * dt, -10, 32);
+    if (!this.wakeDone) {
+      this.wakeElapsed = Math.min(this.wakeDuration, this.wakeElapsed + dt);
+      if (this.wakeElapsed >= this.wakeDuration) {
+        this.wakeDone = true;
+        this.callbacks.onWakeComplete?.();
+      }
     }
+
+    const wakeT = THREE.MathUtils.clamp(this.wakeElapsed / this.wakeDuration, 0, 1);
+    const standT = THREE.MathUtils.smoothstep(wakeT, 0, 1);
+
+    // Walk movement relative to look yaw (active once mostly stood up)
+    let isMoving = false;
+    if (standT > 0.72) {
+      let fwd = 0;
+      let strafe = 0;
+      if (this.input.forward) fwd += 1;
+      if (this.input.backward) fwd -= 1;
+      if (this.input.left) strafe -= 1;
+      if (this.input.right) strafe += 1;
+
+      if (fwd !== 0 || strafe !== 0) {
+        isMoving = true;
+        const sinY = Math.sin(this.yaw);
+        const cosY = Math.cos(this.yaw);
+        this.moveVec.set(-sinY * fwd + cosY * strafe, 0, -cosY * fwd - sinY * strafe).normalize();
+        const walkSpeed = 7.6;
+        this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x + this.moveVec.x * walkSpeed * dt, -34, 34);
+        this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z + this.moveVec.z * walkSpeed * dt, -10, 32);
+        this.walkPhase += dt * 11.5;
+      }
+    }
+
     const groundY = Math.max(0.15, this.beachHeightAt(this.playerPos.x, this.playerPos.z));
-    this.playerPos.y = THREE.MathUtils.lerp(this.playerPos.y, groundY + 1.75, Math.min(1, dt * 8));
-    this.updateCamera();
+    this.playerPos.y = THREE.MathUtils.lerp(this.playerPos.y, groundY, Math.min(1, dt * 12));
+
+    // Pose Explorer Avatar (waking up sitting on pink sand with outstretched legs -> standing & walking!)
+    this.avatar.root.position.copy(this.playerPos);
+    // Notice our avatar faces -Z when rotation.y = 0, matching camera yaw = Math.PI looking toward -Z? Wait:
+    // Forward direction in camera coords is (-sin(yaw), 0, -cos(yaw)). In Three.js mesh coords, -Z with rotY = yaw points (-sin(yaw), 0, -cos(yaw))!
+    this.avatar.root.rotation.set(0, this.yaw, 0);
+
+    if (standT < 0.999) {
+      const lieBack = (1 - standT) * 1.15; // reclined back at t=0, upright at t=1
+      this.avatar.bodyPivot.position.y = THREE.MathUtils.lerp(0.24, 0.92, standT);
+      this.avatar.bodyPivot.rotation.x = lieBack;
+      // Legs stretched straight forward on the pink sand at start so user sees legs immediately!
+      const legStretch = (1 - standT) * -1.42;
+      this.avatar.leftLeg.rotation.x = legStretch;
+      this.avatar.rightLeg.rotation.x = legStretch + (1 - standT) * 0.14;
+      this.avatar.leftKnee.rotation.x = (1 - standT) * 0.25;
+      this.avatar.rightKnee.rotation.x = (1 - standT) * 0.35;
+      this.avatar.leftArm.rotation.x = (1 - standT) * 0.6;
+      this.avatar.rightArm.rotation.x = (1 - standT) * 0.6;
+      this.avatar.head.rotation.x = (1 - standT) * -0.45;
+    } else {
+      const stride = isMoving ? Math.sin(this.walkPhase) * 0.68 : 0;
+      this.avatar.bodyPivot.position.y = 0.92 + (isMoving ? Math.abs(Math.cos(this.walkPhase)) * 0.045 : 0);
+      this.avatar.bodyPivot.rotation.x = isMoving ? 0.06 : 0;
+      this.avatar.leftLeg.rotation.x = THREE.MathUtils.lerp(this.avatar.leftLeg.rotation.x, stride, dt * 14);
+      this.avatar.rightLeg.rotation.x = THREE.MathUtils.lerp(this.avatar.rightLeg.rotation.x, -stride, dt * 14);
+      const lKnee = isMoving ? Math.max(0, -Math.cos(this.walkPhase)) * 0.55 : 0;
+      const rKnee = isMoving ? Math.max(0, Math.cos(this.walkPhase)) * 0.55 : 0;
+      this.avatar.leftKnee.rotation.x = THREE.MathUtils.lerp(this.avatar.leftKnee.rotation.x, lKnee, dt * 14);
+      this.avatar.rightKnee.rotation.x = THREE.MathUtils.lerp(this.avatar.rightKnee.rotation.x, rKnee, dt * 14);
+      this.avatar.leftArm.rotation.x = THREE.MathUtils.lerp(this.avatar.leftArm.rotation.x, -stride * 0.72, dt * 14);
+      this.avatar.rightArm.rotation.x = THREE.MathUtils.lerp(this.avatar.rightArm.rotation.x, stride * 0.72, dt * 14);
+      this.avatar.head.rotation.x = 0;
+    }
+
+    this.updateCamera(dt);
+
+    // Check distance to Shoreline Return Vortex Portal
+    const distToPortal = Math.hypot(
+      this.playerPos.x - this.returnPortalPos.x,
+      this.playerPos.z - this.returnPortalPos.z
+    );
+    if (now - this.lastPortalDistEmit > 120) {
+      this.lastPortalDistEmit = now;
+      this.callbacks.onDistanceToPortal?.(Math.round(distToPortal * 10) / 10);
+    }
+    if (standT >= 0.99 && distToPortal < 2.8 && !this.portalDispatched) {
+      this.triggerReturnPortal();
+    }
+
+    // Animate shoreline return portal rings
+    if (this.returnPortalGroup) {
+      this.returnPortalRings.forEach((rm, idx) => {
+        rm.rotation.x = t * (1.2 + idx * 0.45) * (idx % 2 === 0 ? 1 : -1);
+        rm.rotation.y = t * (0.9 + idx * 0.35);
+      });
+    }
 
     // Animate ocean swells
     if (this.oceanGeo && this.oceanBaseY) {

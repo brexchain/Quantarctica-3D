@@ -9,7 +9,17 @@ export type TourQuickAction =
   | { kind: 'walk-station'; label: string; stationId: WalkStationId }
   | { kind: 'walk-livecam'; label: string; open: boolean }
   | { kind: 'walk-infragreen'; label: string; active: boolean }
-  | { kind: 'lab-view'; label: string; view: AppViewMode };
+  | { kind: 'lab-view'; label: string; view: AppViewMode }
+  | {
+      kind: 'fly-coords';
+      label: string;
+      lat: number;
+      lon: number;
+      dist?: number;
+      baseMode?: BaseMapMode;
+      selectStationId?: string;
+      selectWildlifeId?: string;
+    };
 
 export interface TourStep {
   id: string;
@@ -48,6 +58,22 @@ export const TOUR_STEPS: TourStep[] = [
     tip: 'Drag to orbit, scroll to zoom, hover anywhere to probe depth, or right-click for quick actions.',
     durationSec: 7,
     placement: 'bottom-right',
+  },
+  {
+    id: 'atlas-south-shetlands',
+    section: 'Peninsula & Islands',
+    title: 'Deception Island & South Shetlands Cluster',
+    summary:
+      'Those packed flags span King George Island (8 bases only 0.5–30 km apart), Livingston Island (~60 km SW: Ohridski & Juan Carlos I), and Deception Island’s flooded volcanic caldera (~105 km SW: Gabriel de Castilla). Click Enter Deception I. for a dedicated 3D volcanic caldera exploration game.',
+    tip: 'Use Enter Deception I. to fly a drone or walk Neptune’s Bellows, Whalers Bay, and steaming Pendulum Cove.',
+    durationSec: 9,
+    placement: 'bottom-right',
+    quickActions: [
+      { kind: 'lab-view', label: 'Enter Deception I.', view: 'deception-island' },
+      { kind: 'fly-coords', label: 'Deception I.', lat: -62.977, lon: -60.675, dist: 1.5, baseMode: 'topography', selectStationId: 'gabriel-de-castilla' },
+      { kind: 'fly-coords', label: 'King George (8)', lat: -62.21, lon: -58.85, dist: 1.4, baseMode: 'topography', selectStationId: 'carlini' },
+      { kind: 'fly-coords', label: 'Gerlache Whale', lat: -64.18, lon: -62.88, dist: 1.65, baseMode: 'topography', selectWildlifeId: 'gerlache-whales' },
+    ],
   },
   {
     id: 'atlas-reliefs',
